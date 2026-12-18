@@ -93,10 +93,10 @@ Os comandos `api` renovam sozinhos antes de chamar (`--no-refresh` desliga).
 
 ## Servidor MCP (Claude)
 
-`gerid-mcp` expõe 10 ferramentas (`gerid_diagnose`, `gerid_ensure_session`, `gerid_end_session`,
+`gerid-mcp` expõe 10 ferramentas de consulta (`gerid_diagnose`, `gerid_ensure_session`, `gerid_end_session`,
 `gerid_list_notifications`, `gerid_search_tasks`, `gerid_get_task`,
 `gerid_get_process`, `gerid_get_attachment`, `gerid_read_document`,
-`gerid_list_downloads`). Documentos são salvos na pasta de downloads (`GERID_DOWNLOAD_DIR`, 0600)
+`gerid_list_downloads`) e 6 de requerimento (ver "Requerimentos pelo agente (MCP)" abaixo). Documentos são salvos na pasta de downloads (`GERID_DOWNLOAD_DIR`, 0600)
 e a ferramenta devolve a 1ª janela do **texto extraído do PDF** para o agente
 analisar/resumir; `gerid_read_document` (com `nextOffset`) continua a leitura.
 A sessão renova sozinha. Nas rotas com CAPTCHA, o MCP usa `cdp-headed` por
@@ -209,7 +209,8 @@ prepara o CloakBrowser usado como opção de reserva.
 | `INSS_CHROME_PATH` | Caminho do executável do Chrome, se não estiver num local padrão |
 | `INSS_RECAPTCHA_KEY` | Sobrescreve a site key lida na página real (uso normal: não definir) |
 | `src/gerid_adapter/api.py` | Chamadas read-only à API interna do portal com o token do GERID (tarefa, anexo, processo), por HTTP puro e sem PIN |
-| `src/gerid_adapter/mcp_server.py` | Servidor MCP: 10 ferramentas sobre `session`+`api`+`docs`, com renovação e captcha automáticos |
+| `src/gerid_adapter/mcp_server.py` | Servidor MCP: 10 ferramentas de consulta sobre `session`+`api`+`docs`, com renovação e captcha automáticos, e o registro das de requerimento |
+| `src/gerid_adapter/mcp_requerimentos.py` | Ferramentas MCP de requerimento sobre o mesmo motor das CLIs (`requerimentos/execucao.py` + `motor.py`) |
 | `src/gerid_adapter/docs.py` | Leitura local dos PDFs baixados (texto via pypdf) em janelas paginadas |
 | `src/gerid_adapter/net.py` | Prova de conectividade (TCP 443/8443, IP de saída) e espera (`watch`) — sem tocar no token |
 | `src/gerid_adapter/http.py` | Único transporte HTTP/1.1 (tlslite-ng): API do portal (`TlsHttp`) e CAS (`CasHttp`), com túnel, certificado de cliente na 8443 e verificação do servidor antes de enviar dados |
@@ -254,3 +255,45 @@ O comando `gerid-sm` prepara e valida um caso de parto com certidão, gera uma c
 ## Requerimentos de BPC/LOAS e Auxílio-Acidente
 
 O comando `gerid-req` prepara e valida um caso de BPC/LOAS (deficiente ou idoso) ou de auxílio-acidente em todas as etapas do formulário, até a agência e o órgão pagador, gera uma confirmação para revisão e, só após aprovação, protocola, confere o procurador e salva o comprovante. Veja o [guia](docs/requerimentos.md).
+
+## Requerimentos pelo agente (MCP)
+
+As mesmas operações do `gerid-sm` e do `gerid-req`, pelo mesmo motor e o mesmo registro local
+(`<pasta de estado>/salario-maternidade` e `<pasta de estado>/requerimentos`), com revisão humana
+obrigatória antes do envio:
+
+| Ferramenta | O que faz | Anotação |
+|---|---|---|
+| `gerid_requerimento_servicos` | Serviços (TSMU, TBSBAPD, TBAI, TAA), o modelo JSON do caso e as regras dos anexos; com `consultarPortal=true`, o catálogo de anexos do GERID (só GET) | somente leitura |
+| `gerid_requerimento_preparar` | Valida o caso em todas as etapas do formulário **sem criar nada** e grava o preparo; devolve `caso_id`, o `resumo` legível e o código `confirmacao` (ou `estado=revisar` com as pendências) | grava localmente |
+| `gerid_requerimento_protocolar` | Cria o requerimento a partir de `caso_id` + `confirmacao`; segue até procurador e comprovante | destrutiva, não idempotente |
+| `gerid_requerimento_reconciliar` | Para casos já enviados: acha o protocolo de um envio sem resposta (sem reenviar), registra o candidato aprovado e retoma procurador e comprovante | destrutiva, não idempotente |
+| `gerid_requerimento_consultar` | Estado local de um caso, protocolo e comprovante | somente leitura, sem rede |
+| `gerid_requerimento_listar` | Casos do registro local (CLI e MCP) | somente leitura, sem rede |
+
+Fluxo pelo agente: **preparar → mostrar o resumo ao usuário → "sim" explícito → protocolar.**
+
+1. `gerid_requerimento_preparar` com `servico` e `arquivoCaso` (caminho absoluto do JSON do caso;
+   anexos relativos à pasta dele, como na CLI) ou `caso` (o objeto) com `pastaAnexos`. Pendências
+   (perguntas do formulário, agência, órgão pagador) voltam em `estado=revisar`: complete e prepare de novo.
+2. O agente mostra o `resumo` ao usuário e só segue com a aprovação dele.
+3. `gerid_requerimento_protocolar` com o `caso_id` e o código `confirmacao` exatos.
+4. Se a resposta for `protocolo_indeterminado` (ou o cliente desistir por tempo), **não** protocole de
+   novo: `gerid_requerimento_reconciliar` mostra o `protocolo_candidato`; com a confirmação do usuário,
+   chame de novo com `protocolo=<candidato>`.
+
+Garantias (testadas em `tests/test_mcp_requerimentos.py`):
+
+- `preparar` só usa rotas de consulta e validação; nunca a de criação.
+- `protocolar` recusa sem tocar na rede (nem na sessão) sem o código certo, com dados ou anexos
+  alterados depois do preparo (o código cobre o sha256 de cada anexo) ou fora de `preparado`.
+- `enviando` é gravado antes do POST de criação. Envio sem resultado (tempo esgotado, conexão caída,
+  401/5xx, resposta ilegível) fica em `enviando`; só `reconciliar` resolve, e nunca reenvia.
+- Uma execução por caso: trava por caso (`travas/<caso>.lock` no registro) entre threads do MCP e
+  entre processos MCP × CLI; quem chega durante outra execução recebe `execucao_concorrente`.
+- Nenhum POST de criação ou de inclusão do procurador é repetido automaticamente: as rotas de
+  cadastro não passam pela fila do captcha das consultas, e o cliente do portal não tem nova tentativa.
+- As respostas não trazem conteúdo de anexo (só nome, tamanho e sha256), token, cookie, PIN ou TOTP;
+  os dados do requerente aparecem só no resumo devolvido ao usuário.
+
+Um caso preparado pela CLI só é protocolado pela CLI (o MCP guarda a origem do caso que ele mesmo preparou).

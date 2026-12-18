@@ -2,6 +2,8 @@
 
 O comando local `gerid-sm` usa a sessão do `gerid-adapter` e o serviço TSMU, ID 1675. O piloto cobre parto com certidão de nascimento, entrada pelo GERID de entidade conveniada e inclusão de advogado pessoa física após o protocolo. Valide com um caso autorizado antes de adotar o fluxo.
 
+O mesmo fluxo também está no servidor MCP (`gerid_requerimento_preparar`, `gerid_requerimento_protocolar`, `gerid_requerimento_reconciliar`...), com o mesmo motor, registro e trava por caso: veja "Requerimentos pelo agente (MCP)" no README.
+
 O TSMU é uma definição (`gerid_adapter/requerimentos/servicos/salario_maternidade.py`) do mesmo motor do `gerid-req`; estrutura do código e como adicionar um serviço em [requerimentos.md](requerimentos.md).
 
 ## Como o agente prepara um caso
