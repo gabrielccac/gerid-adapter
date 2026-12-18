@@ -125,11 +125,36 @@ e a ferramenta devolve a 1ª janela do **texto extraído do PDF** para o agente
 analisar/resumir; `gerid_read_document` (com `nextOffset`) continua a leitura.
 A sessão renova sozinha. Nas rotas com CAPTCHA, o MCP usa `cdp-headed` por
 padrão. O Chrome fica fora da tela e o MCP reaproveita a instância para emitir
-um token novo a cada tentativa. Na busca de tarefas, o extra opcional de OCR
+um token novo a cada tentativa. No macOS, onde o sistema não deixa janela fora
+da tela, o Chrome sobe sem janela inicial e a aba nasce em segundo plano, sem
+roubar o foco (modo `discreto`; ver "Chrome do captcha no macOS"). Na busca de tarefas, o extra opcional de OCR
 resolve o desafio HTTP 428. Para habilitá-lo, use `uv sync --locked --extra captcha-ocr`.
 Se nenhum navegador passar, o erro traz a causa de cada um (ex.: `cdp-headed:
 Google Chrome não encontrado; ... | cloak: POST ... falhou (400): ...`). Chrome
 ausente é tentado uma vez só: o MCP segue direto para o próximo navegador.
+
+### Chrome do captcha no macOS
+
+O macOS reposiciona janelas pedidas fora da tela, e o binário do Chrome executado direto
+ativa o aplicativo: sem cuidado, o Chrome do `cdp-headed` vem para a frente e rouba o foco.
+`INSS_CHROME_MAC` escolhe como ele sobe (só no macOS; sem efeito no Windows e no Linux):
+
+| Modo | Como sobe | Medido no CI (`macos-latest`, Chrome 158/159) |
+| --- | --- | --- |
+| `discreto` (padrão) | Binário direto com `--no-startup-window` e `--disable-features=MacWebContentsOcclusion`; a aba nasce por `Target.createTarget` com `background: true` | App da frente não muda (Finder → Finder → Finder); timers 99–100%; JavaScript ok; `visibilityState` visible |
+| `oculto` | `open -n -g -j -a <Chrome.app>` | Com a quarentena do Gatekeeper ainda não aprovada, o `open` não devolve e o Chrome não sobe. Sem a quarentena sobe em ~1–5 s, mas **o Chrome vem para a frente** apesar do `-g -j` |
+| `fundo` | `open -n -g -a <Chrome.app>` | Igual ao `oculto`: pendurado com quarentena; sem ela, o Chrome vem para a frente |
+| `normal` | Binário direto, como antes | Sobe em ~2–3 s, timers ~100%, **o Chrome vem para a frente** |
+
+O que o `discreto` não esconde: a janela existe (posição medida: canto superior esquerdo; a
+ordem das janelas não foi medida) e o Chrome aparece como app aberto no Dock. Quem passar a ver o captcha recusado num modo pode voltar ao
+`normal`. Valor inválido avisa e usa o padrão.
+
+Ressalvas do runner: não há usuário (o app da frente inicial é `UserNotificationCenter` ou
+`Finder`) e o Chrome vem do Homebrew Cask com `com.apple.quarantine`. Os modos com `open` são
+medidos numa cópia sem quarentena, como num Mac em que o Chrome já foi aberto uma vez. A janela
+coberta por outra não estrangulou os timers no runner nem com a oclusão do macOS ligada, então o
+efeito de `--disable-features=MacWebContentsOcclusion` não foi medido; a flag fica por precaução.
 
 ### Captcha sem navegador (`http`, EXPERIMENTAL)
 
@@ -256,6 +281,7 @@ prepara o CloakBrowser usado como opção de reserva.
 | `GERID_CAPTCHA_BUDGET` | Segundos até o MCP responder com um aviso em vez de estourar o tempo do cliente (padrão 50) |
 | `INSS_BROWSER=cdp-headed` \| `cdp` \| `cloak` \| `http` | Backend preferido. No MCP, vai na frente da fila (padrão `cdp-headed`, com `cloak` de reserva). Na CLI, é o padrão de `--browser` (sem ela, `cloak`). `http` é experimental (sem navegador; ver "Captcha sem navegador") |
 | `INSS_CHROME_PATH` | Caminho do executável do Chrome, se não estiver num local padrão |
+| `INSS_CHROME_MAC=discreto` \| `oculto` \| `fundo` \| `normal` | Só no macOS: como o Chrome do captcha (`cdp-headed` e `cdp` com janela) sobe. `discreto` (padrão): sem janela inicial e aba em segundo plano, sem roubar o foco. `oculto`/`fundo`: pelo `open -g` (medido: o Chrome vem para a frente mesmo assim). `normal`: o binário direto, como antes. Medições em "Chrome do captcha no macOS". Valor inválido avisa e usa `discreto`. Sem efeito no Windows e no Linux |
 | `INSS_RECAPTCHA_KEY` | Sobrescreve a site key lida na página real (uso normal: não definir) |
 | `src/gerid_adapter/api.py` | Chamadas read-only à API interna do portal com o token do GERID (tarefa, anexo, processo), por HTTP puro e sem PIN |
 | `src/gerid_adapter/mcp_server.py` | Servidor MCP: 10 ferramentas de consulta sobre `session`+`api`+`docs`, com renovação e captcha automáticos, e o registro das de requerimento |
