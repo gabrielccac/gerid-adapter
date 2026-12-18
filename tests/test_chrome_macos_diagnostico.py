@@ -133,13 +133,17 @@ def chrome():
 
 @pytest.fixture(scope="module")
 def chrome_sem_quarentena(chrome):
-    """Cópia do Chrome.app sem ``com.apple.quarantine`` (``ditto --noqtn``), como num Mac já aprovado."""
+    """Cópia do Chrome.app sem ``com.apple.quarantine`` (``xattr -dr``), como num Mac já aprovado."""
     bundle = recaptcha._app_bundle(chrome)
     root = tempfile.mkdtemp(prefix="gerid-diag-app-")
     copy = os.path.join(root, bundle.name)
     started = time.monotonic()
-    done = _run(["ditto", "--noqtn", str(bundle), copy], timeout=300)
-    info = {"ditto": done, "s": round(time.monotonic() - started, 1), "xattr": _run(["xattr", "-l", copy])}
+    done = _run(["ditto", str(bundle), copy], timeout=300)
+    cleared = _run(["xattr", "-dr", "com.apple.quarantine", copy], timeout=120)
+    info = {"ditto": done, "xattr_dr": cleared, "s": round(time.monotonic() - started, 1),
+            "xattr": _run(["xattr", "-l", copy]), "spctl": _run(["spctl", "-a", "-vv", copy], timeout=60),
+            "lsregister": _run(["/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices"
+                                ".framework/Support/lsregister", "-f", copy], timeout=60)}
     _report("cópia sem quarentena", info)
     try:
         yield copy

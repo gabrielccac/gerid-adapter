@@ -280,7 +280,7 @@ def _pids_with_profile(user_data_dir):
         listing = subprocess.run(
             ["ps", "-axww", "-o", "pid=,command="],
             capture_output=True, text=True, timeout=10, check=False,
-        ).stdout
+        ).stdout or ""
     except Exception:
         return []
     token = re.compile(re.escape("--user-data-dir=" + user_data_dir) + r"(?:\s|$)")
@@ -666,7 +666,7 @@ def _persistent_port(chrome=None):
             except Exception:
                 pass
             if _PERSISTENT["profile"]:
-                shutil.rmtree(_PERSISTENT["profile"], ignore_errors=True)
+                _remove_profile(_PERSISTENT["profile"])
         chrome = chrome_executable(chrome)  # sem Chrome: falha antes de criar o perfil temporário
         profile = _stage_fresh()
         port = _free_port()
@@ -685,7 +685,6 @@ def _persistent_port(chrome=None):
 
 
 def _close_persistent():
-    import shutil
 
     with _PERSISTENT_LOCK:
         process, profile = _PERSISTENT["process"], _PERSISTENT["profile"]
@@ -699,8 +698,25 @@ def _close_persistent():
                 except Exception:
                     pass
         if profile:
-            shutil.rmtree(profile, ignore_errors=True)
+            _remove_profile(profile)
         _PERSISTENT.update(process=None, port=None, profile=None)
+
+
+def _remove_profile(profile, timeout_s=5):
+    """Apaga o perfil temporário. No macOS, auxiliares do Chrome ainda vivos podem recriar
+    arquivos logo depois do ``rmtree`` (medido no CI): espera os processos daquele perfil
+    sumirem e tenta de novo até a pasta não existir ou o prazo acabar."""
+    import shutil
+
+    deadline = time.monotonic() + timeout_s
+    while True:
+        if sys.platform == "darwin":
+            while _pids_with_profile(str(Path(profile).resolve())) and time.monotonic() < deadline:
+                time.sleep(0.1)
+        shutil.rmtree(profile, ignore_errors=True)
+        if not Path(profile).exists() or time.monotonic() >= deadline:
+            return
+        time.sleep(0.1)
 
 
 def mint_cdp_persistent(state, action=None, timeout_ms=60_000, chrome=None):

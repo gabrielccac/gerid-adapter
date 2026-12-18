@@ -602,3 +602,24 @@ def test_persistente_discreto_sobe_abre_a_janela_e_limpa(monkeypatch, tmp_path, 
     assert recaptcha._persistent_port(str(chrome_app)) == port and len(launched) == 1
     recaptcha._close_persistent()
     assert order[-1] == "terminate" and not profile.exists()
+
+
+def test_perfil_recriado_por_auxiliar_e_apagado_de_novo(monkeypatch, tmp_path):
+    """No CI do macOS a pasta voltou a existir depois do rmtree (auxiliar do Chrome ainda vivo)."""
+    import shutil
+
+    profile = tmp_path / "gerid-mint-fresh-x"
+    profile.mkdir()
+    real_rmtree = shutil.rmtree
+    calls = []
+
+    def rmtree(path, ignore_errors=False):
+        real_rmtree(path, ignore_errors=ignore_errors)
+        calls.append(path)
+        if len(calls) == 1:  # o auxiliar grava de novo logo depois
+            (profile / "Default").mkdir(parents=True)
+
+    monkeypatch.setattr(shutil, "rmtree", rmtree)
+    monkeypatch.setattr(recaptcha, "_pids_with_profile", lambda path: [])
+    recaptcha._remove_profile(profile)
+    assert not profile.exists() and len(calls) == 2
