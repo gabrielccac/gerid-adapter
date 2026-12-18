@@ -195,3 +195,7 @@ Módulos PKCS#11 padrão do SafeSign: `libaetpkss.dylib` (macOS),
 ## Requerimento de Salário-Maternidade Urbano
 
 O comando `gerid-sm` prepara e valida um caso de parto com certidão, gera uma confirmação para revisão e, após aprovação, protocola e inclui o advogado. Veja o [guia do fluxo e da validação](docs/salario-maternidade.md).
+
+## Requerimentos de BPC/LOAS e Auxílio-Acidente
+
+O comando `gerid-req` prepara e valida um caso de BPC/LOAS (deficiente ou idoso) ou de auxílio-acidente em todas as etapas do formulário, até a agência e o órgão pagador, gera uma confirmação para revisão e, só após aprovação, protocola, confere o procurador e salva o comprovante. Veja o [guia](docs/requerimentos.md).
