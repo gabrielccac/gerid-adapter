@@ -400,22 +400,35 @@ def _captcha_call(args, client, operation):
     from gerid_adapter import recaptcha as recaptcha_mod
     from gerid_adapter.session import read_state
 
+    which = args.browser or recaptcha_mod.backend()
     try:
         state = read_state(args.session_state)
     except OSError:
-        return None, f"Sem estado do portal em {args.session_state}; rode antes: uv run gerid-poc session"
+        if which != "http":
+            return None, f"Sem estado do portal em {args.session_state}; rode antes: uv run gerid-poc session"
+        state = {}  # o backend http (experimental) não usa o estado do navegador
+    if which == "http" and getattr(client, "token", None):
+        state = {**state, "ifs_auth": client.token}  # só para o User-Agent do login (ver `recaptcha_http`)
     last = None
-    for _ in range(2):
+    for attempt in range(1, 3):
+        minted = False
         try:
-            captcha = recaptcha_mod.mint(state, backend_name=args.browser, headless=args.headless)
+            captcha = recaptcha_mod.mint(state, backend_name=which, headless=args.headless)
+            minted = True
             if operation == "notifications":
-                return client.notifications(captcha, first=args.first), None
-            return client.search_tasks(captcha, page=args.page, page_size=args.page_size), None
+                result = client.notifications(captcha, first=args.first)
+            else:
+                result = client.search_tasks(captcha, page=args.page, page_size=args.page_size)
+            print(f"captcha: backend {which}, tentativa {attempt}: aceito", file=sys.stderr)
+            return result, None
         except (api_mod.ApiError, OSError, RuntimeError) as error:
-            if getattr(error, "status", None) == 401:
+            status = getattr(error, "status", None)
+            outcome = f"recusado ({status})" if minted and status else ("falha no mint" if not minted else "erro")
+            print(f"captcha: backend {which}, tentativa {attempt}: {outcome}", file=sys.stderr)
+            if status == 401:
                 raise  # token recusado: quem chama renova e repete (ver `auth.repetir_apos_401`)
             last = error
-            if getattr(error, "status", None) != 400:
+            if status != 400:
                 break
     return None, f"Falhou: {last}"
 
@@ -643,10 +656,10 @@ def main(argv=None):
     api.add_argument("--page", type=int, default=1, help="página da busca")
     api.add_argument("--page-size", type=int, default=20, help="itens por página (1-100)")
     api.add_argument("--session-state", help="estado do portal (padrão: portal-session.json da pasta de estado)")
-    api.add_argument("--browser", choices=("cloak", "cdp", "cdp-headed"),
-                     help="mint do captcha: cloak, cdp (perfil existente) ou cdp-headed (Chrome com a janela "
-                          "fora da tela). Padrão da CLI: INSS_BROWSER ou cloak. O MCP usa cdp-headed "
-                          "primeiro e cloak de reserva")
+    api.add_argument("--browser", choices=("cloak", "cdp", "cdp-headed", "http"),
+                     help="mint do captcha: cloak, cdp (perfil existente), cdp-headed (Chrome com a janela "
+                          "fora da tela) ou http (EXPERIMENTAL: sem navegador, direto no Google). Padrão da "
+                          "CLI: INSS_BROWSER ou cloak. O MCP usa cdp-headed primeiro e cloak de reserva")
     api.add_argument("--headless", action="store_true",
                      help="cdp em headless (sem janela; exige o perfil já aquecido)")
     api.set_defaults(func=cmd_api)

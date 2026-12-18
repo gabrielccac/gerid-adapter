@@ -38,6 +38,7 @@ consulte o INSS e a OAB sobre canais oficiais para entidades conveniadas.
 | `src/gerid_adapter/auth.py` | Núcleo da sessão, sem `print`: login A3, authorize (OAuth + TOTP), troca + papel, logout, cascata `ensure` com trava, diagnóstico estruturado e falhas com motivo (`Motivo`) |
 | `src/gerid_adapter/session.py` | Troca do `access_token` + papel e o estado do `localStorage` p/ transferir a sessão ao browser, tudo sem PIN |
 | `src/gerid_adapter/recaptcha.py` | Geração de `tokenReCAPTCHA` na página autenticada, com Chrome do sistema ou CloakBrowser |
+| `src/gerid_adapter/recaptcha_http.py` | EXPERIMENTAL: `tokenReCAPTCHA` só por HTTP (anchor + reload do reCAPTCHA Enterprise), sem navegador |
 
 Para testar o Chrome headed fora da tela pelo CLI, com o Chrome instalado:
 
@@ -129,6 +130,29 @@ resolve o desafio HTTP 428. Para habilitá-lo, use `uv sync --locked --extra cap
 Se nenhum navegador passar, o erro traz a causa de cada um (ex.: `cdp-headed:
 Google Chrome não encontrado; ... | cloak: POST ... falhou (400): ...`). Chrome
 ausente é tentado uma vez só: o MCP segue direto para o próximo navegador.
+
+### Captcha sem navegador (`http`, EXPERIMENTAL)
+
+O backend `http` cunha o `tokenReCAPTCHA` sem abrir navegador nenhum: repete direto no Google as
+duas requisições que o `grecaptcha.enterprise.execute` faz (anchor e reload, com TLS imitando o
+Chrome via `curl_cffi`; ver `src/gerid_adapter/recaptcha_http.py`). Não há janela no macOS, nem
+Chrome, nem playwright, nem `portal-session.json`. **Ainda não se sabe se o portal aceita esses
+tokens**: o Google os entrega, mas a nota é avaliada pelo INSS.
+
+- Ligar no MCP: `INSS_BROWSER=http` no ambiente do `gerid-mcp`. A fila vira `http` primeiro e
+  `cdp-headed` de reserva: se o portal recusar o token com 400, a mesma consulta segue no Chrome
+  como hoje (então o Chrome continua necessário como reserva).
+- Ligar na CLI: `uv run gerid-poc api --notifications --browser http` (ou `--search`).
+- O que esperar: o portal pode recusar com 400 ("Erro de validação do reCAPTCHA"). Na busca de
+  tarefas pode vir o desafio de imagem (428), resolvido pelo OCR opcional, que exige o extra
+  `captcha-ocr` (`uv sync --locked --extra captcha-ocr`); sem ele, a fila passa ao próximo backend.
+- Medir: a cada consulta com captcha sai em stderr qual backend passou e as recusas antes dele
+  (`captcha: aceito com o backend http (recusas/falhas antes: nenhuma)`; na CLI,
+  `captcha: backend http, tentativa 1: aceito`). No MCP, o `gerid_diagnose` passa a trazer
+  `captcha_medicao` (por backend: `aceitos`, `recusados`, `desafios_ocr`, `falhas_mint`) desde que o
+  servidor subiu. Nenhum token aparece nessas linhas.
+- Voltar: tire `INSS_BROWSER` (ou volte ao valor anterior) e reinicie o `gerid-mcp`; na CLI, não
+  passe `--browser http`. Sem a variável nada muda: o `http` nunca entra sozinho na fila padrão.
 
 - `gerid_get_task` devolve uma visão compacta (decisão com resultado/NB/motivo,
   interessados com idade, agendamentos, comentários em texto, anexos únicos);
@@ -230,7 +254,7 @@ prepara o CloakBrowser usado como opção de reserva.
 | `GERID_API_MIN_INTERVAL` | Intervalo mínimo, em segundos, entre requisições à API do portal, compartilhado pelo processo inteiro (padrão `0.6`; aceita vírgula). O portal bloqueia com 406 por volta de 2 chamadas/s |
 | `GERID_KEEPALIVE=0` | Desliga o reaproveitamento da conexão TLS com a API do portal (padrão: ligado). O CAS nunca usa keep-alive |
 | `GERID_CAPTCHA_BUDGET` | Segundos até o MCP responder com um aviso em vez de estourar o tempo do cliente (padrão 50) |
-| `INSS_BROWSER=cdp-headed` \| `cdp` \| `cloak` | Backend preferido. No MCP, vai na frente da fila (padrão `cdp-headed`, com `cloak` de reserva). Na CLI, é o padrão de `--browser` (sem ela, `cloak`). |
+| `INSS_BROWSER=cdp-headed` \| `cdp` \| `cloak` \| `http` | Backend preferido. No MCP, vai na frente da fila (padrão `cdp-headed`, com `cloak` de reserva). Na CLI, é o padrão de `--browser` (sem ela, `cloak`). `http` é experimental (sem navegador; ver "Captcha sem navegador") |
 | `INSS_CHROME_PATH` | Caminho do executável do Chrome, se não estiver num local padrão |
 | `INSS_RECAPTCHA_KEY` | Sobrescreve a site key lida na página real (uso normal: não definir) |
 | `src/gerid_adapter/api.py` | Chamadas read-only à API interna do portal com o token do GERID (tarefa, anexo, processo), por HTTP puro e sem PIN |
