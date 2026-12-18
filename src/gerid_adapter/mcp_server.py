@@ -141,6 +141,8 @@ def do_diagnose():
               "egress_ip": net["egress_ip"], "veredito_rede": net["veredito"]}
     if browser is not None:
         result["navegador"] = browser.detalhe
+    if state.assinador is not None:  # GERID_SIGNER em uso (chave acrescentada; as outras não mudam)
+        result["assinador"] = state.assinador
     return result
 
 

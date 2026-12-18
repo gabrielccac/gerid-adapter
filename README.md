@@ -202,8 +202,8 @@ prepara o CloakBrowser usado como opção de reserva.
 | `GERID_CERT_CPF` | CPF (11 dígitos) do titular do certificado a usar, quando o token tem mais de um titular |
 | `GERID_CERT_SERIAL` | Série (hex ou decimal) do certificado a usar, quando o token tem mais de um |
 | `GERID_DEBUG_PAGES=1` | Grava, na pasta de estado, o HTML e os cabeçalhos (cookies sem valor) de cada salto do CAS: `pos-login.html`, `authorize-N.html`, `authorize-Nb.html` e os `*.headers.txt`. Sem ela, só `cookies.json`, `oauth-fragment.txt` e os JWTs são gravados |
-| `GERID_SIGNER` | `pkcs11` (padrão) \| `windows` \| `pfx` \| `auto`: origem da chave (ver "Assinadores"; só `pkcs11` está ligado ao login por enquanto) |
-| `GERID_PFX_PATH` | Caminho do arquivo A1 quando `GERID_SIGNER=pfx` (a senha nunca vai em variável) |
+| `GERID_SIGNER` | `pkcs11` (padrão) \| `windows` \| `pfx` \| `auto`: origem da chave no login, no `diagnose`, no `check`, no `pin-set` e no `import` (ver "Assinadores") |
+| `GERID_PFX_PATH` | Caminho do arquivo A1 quando `GERID_SIGNER=pfx` (a senha fica no cofre, gravada com `gerid-poc pin-set`; nunca em variável nem em argumento) |
 | `GERID_CAPTCHA_BUDGET` | Segundos até o MCP responder com um aviso em vez de estourar o tempo do cliente (padrão 50) |
 | `INSS_BROWSER=cdp-headed` \| `cdp` \| `cloak` | Backend preferido. No MCP, vai na frente da fila (padrão `cdp-headed`, com `cloak` de reserva). Na CLI, é o padrão de `--browser` (sem ela, `cloak`). |
 | `INSS_CHROME_PATH` | Caminho do executável do Chrome, se não estiver num local padrão |
@@ -225,16 +225,40 @@ PKCS#1 v1.5 do handshake. A interface fica em `gerid_adapter.signers.base.Signer
 regras e as variáveis `GERID_CERT_CPF` / `GERID_CERT_SERIAL`. `open_signer()` escolhe por
 `GERID_SIGNER`:
 
-| `GERID_SIGNER` | Origem | Estado |
+| `GERID_SIGNER` | Origem | PIN/senha |
 |---|---|---|
-| `pkcs11` (padrão) | Token A3 pela biblioteca PKCS#11 do fabricante (`token.Token`) | É o que o login usa hoje |
-| `windows` | Repositório `CurrentUser\My` do Windows com a chave por CNG: qualquer token/cartão cujo driver registre o certificado no Windows, ou A1 importado | **Ainda não ligado ao login** |
-| `pfx` | Arquivo A1 `.pfx`/`.p12` em `GERID_PFX_PATH`; a senha vem do chamador (cofre), nunca de variável | **Ainda não ligado ao login** |
-| `auto` | PKCS#11 primeiro; no Windows, sem token por PKCS#11, o repositório do sistema | **Ainda não ligado ao login** |
+| `pkcs11` (padrão) | Token A3 pela biblioteca PKCS#11 do fabricante (`token.Token`): exatamente o comportamento de sempre | PIN no cofre, pela série do token (`pin:<série>`): um único `C_Login` |
+| `windows` | Repositório `CurrentUser\My` do Windows com a chave por CNG: qualquer token/cartão cujo driver registre o certificado no Windows, ou A1 importado | Nada no cofre: se a chave pedir PIN, quem pede é a janela do próprio driver/CSP |
+| `pfx` | Arquivo A1 `.pfx`/`.p12` em `GERID_PFX_PATH` | Senha no cofre, pelo SHA-256 do arquivo (`pin:pfx-sha256:<hash>`), gravada com `gerid-poc pin-set` |
+| `auto` | PKCS#11 primeiro; no Windows, só quando **nenhum** token é achado por PKCS#11, o repositório do sistema | Conforme o assinador escolhido |
 
-O assinador `windows` nunca abre janela do driver: sem PIN, uma chave que exige interação falha com
-mensagem clara; com PIN, ele vai para a chave em silêncio e um PIN recusado não é repetido. Um A1 em
-disco é menos seguro que um A3 (o arquivo pode ser copiado e a senha atacada por força bruta).
+O login (`gerid-poc login`, `ensure`, `watch`, o MCP) segue sempre a mesma ordem: sonda a 8443 antes
+de abrir o assinador; abre o assinador de `GERID_SIGNER`; com `pfx`, lê a senha do cofre e abre o
+arquivo uma vez (ele só mostra o certificado depois disso); escolhe o certificado; com `pkcs11`, para
+se o token já registra tentativa errada/bloqueio e senão faz um único `C_Login` com o PIN do cofre;
+assina o handshake mTLS e verifica o certificado do servidor antes de mandar qualquer dado. PIN ou
+senha recusados nunca são repetidos e nunca levam a tentar outro assinador (nem no `auto`: a troca
+só acontece antes de qualquer PIN, quando não há token PKCS#11).
+
+```bash
+# A1 em arquivo: a senha vai para o cofre (digitada no terminal e conferida no arquivo)
+export GERID_SIGNER=pfx GERID_PFX_PATH=~/certificados/titular.pfx
+uv run gerid-poc pin-set
+uv run gerid-poc check      # assinador, titular e cadeia
+uv run gerid-poc diagnose   # "Assinador (pfx, GERID_SIGNER): ..." e "Senha do A1: ok (...)"
+
+# Token/cartão visto pelo Windows (sem PIN no cofre)
+set GERID_SIGNER=windows
+uv run gerid-poc diagnose
+```
+
+`gerid-poc diagnose`, `check` e a ferramenta `gerid_diagnose` dizem qual assinador está em uso (o
+dicionário ganhou a chave `assinador`; as demais não mudaram). Sem `GERID_SIGNER`, a saída da CLI é a
+mesma de antes. Com `windows`, o diagnóstico e o `check` nunca abrem janela; só o login deixa o driver
+mostrar a dele (uma assinatura por login; PIN recusado na janela vira erro e não se repete). Fora do
+login (por exemplo, nos testes), o assinador `windows` continua silencioso: com PIN informado, ele vai
+para a chave sem janela. Um A1 em disco é menos seguro que um A3 (o arquivo pode ser copiado e a
+senha atacada por força bruta).
 
 ## Desenvolvimento
 

@@ -5,7 +5,9 @@
     pfx      arquivo A1 em GERID_PFX_PATH, com a senha passada por quem chama (nunca por variável);
     auto     PKCS#11 primeiro; no Windows, se nenhum token for achado por PKCS#11, o repositório do sistema.
 
-Ainda NÃO ligado ao login (poc.py continua usando token.Token diretamente).
+O padrão continua "pkcs11": quem tem A3 por PKCS#11 não vê mudança nenhuma (mesma detecção, mesmas
+mensagens, mesmo PIN no cofre). "auto" só troca de assinador quando NÃO há token PKCS#11 (antes de
+qualquer PIN); depois de aberto o assinador, nada cai para outro, muito menos depois de PIN recusado.
 """
 
 import os
@@ -26,11 +28,12 @@ def signer_kind(kind=None, env=None):
     return value
 
 
-def open_signer(kind=None, module=None, *, password=None, env=None):
+def open_signer(kind=None, module=None, *, password=None, env=None, interactive=False):
     """Abre o assinador pedido (argumento `kind`, senão GERID_SIGNER, senão "pkcs11").
 
     `module` é a biblioteca PKCS#11 (como Token(module)); `password` só serve ao "pfx" (senha do
-    arquivo, vinda do cofre ou do terminal: nunca de variável de ambiente)."""
+    arquivo, vinda do cofre ou do terminal: nunca de variável de ambiente); `interactive` só serve ao
+    "windows" (deixa o driver abrir a janela de PIN dele, ver WindowsStoreSigner)."""
     env = os.environ if env is None else env
     kind = signer_kind(kind, env)
     if kind == "pkcs11":
@@ -40,7 +43,7 @@ def open_signer(kind=None, module=None, *, password=None, env=None):
     if kind == "windows":
         from gerid_adapter.signers.windows import WindowsStoreSigner
 
-        return WindowsStoreSigner()
+        return WindowsStoreSigner(interactive=interactive)
     if kind == "pfx":
         from gerid_adapter.signers.pfx import PfxSigner
 
@@ -60,6 +63,6 @@ def open_signer(kind=None, module=None, *, password=None, env=None):
     from gerid_adapter.signers.windows import WindowsStoreSigner
 
     try:
-        return WindowsStoreSigner()
+        return WindowsStoreSigner(interactive=interactive)
     except Exception as error:
         raise RuntimeError(f"{pkcs11_error} Repositório do Windows também falhou: {error}") from None

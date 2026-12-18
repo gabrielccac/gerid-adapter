@@ -5,8 +5,10 @@ certificado do titular em CurrentUser\\My e expõe a chave por CNG, sem precisar
 módulo só usa ctypes (crypt32.dll, ncrypt.dll, advapi32.dll). Ele importa em qualquer sistema: as
 DLLs só são carregadas ao instanciar WindowsStoreSigner, que fora do Windows levanta RuntimeError.
 
-Nenhuma janela do driver é aberta: a chave é obtida com CRYPT_ACQUIRE_SILENT_FLAG e toda operação
-NCrypt usa NCRYPT_SILENT_FLAG. O PIN, quando há, vai para a propriedade NCRYPT_PIN_PROPERTY da chave.
+Por padrão nenhuma janela do driver é aberta: a chave é obtida com CRYPT_ACQUIRE_SILENT_FLAG e toda
+operação NCrypt usa NCRYPT_SILENT_FLAG; o PIN, quando há, vai para a propriedade NCRYPT_PIN_PROPERTY
+da chave. Com ``interactive=True`` (o login com GERID_SIGNER=windows) as flags de silêncio saem e quem
+pede o PIN é a janela do próprio driver/CSP: este módulo não recebe, não guarda e não repete o PIN.
 
 A lógica (seleção, PIN em uma tentativa, mensagens) fica em WindowsStoreSigner; as chamadas nativas
 ficam em _Win32. Assim os testes trocam _Win32 por um falso para cobrir o caminho do PIN, que sem um
@@ -98,9 +100,10 @@ def classify(code):
 class _Win32:
     """As chamadas nativas, e só elas. Cada método libera o que abre, exceto os handles devolvidos."""
 
-    def __init__(self):
+    def __init__(self, silent=True):
         from ctypes import wintypes
 
+        self.silent = silent
         self.wt = wintypes
         self.crypt32 = ctypes.WinDLL("crypt32", use_last_error=True)
         self.ncrypt = ctypes.WinDLL("ncrypt")
@@ -225,7 +228,7 @@ class _Win32:
             raise RuntimeError("O certificado escolhido sumiu do repositório do Windows.")
         try:
             key, spec, caller_frees = self.handle(0), self.wt.DWORD(0), self.wt.BOOL(False)
-            flags = CRYPT_ACQUIRE_SILENT_FLAG | CRYPT_ACQUIRE_PREFER_NCRYPT_KEY_FLAG
+            flags = CRYPT_ACQUIRE_PREFER_NCRYPT_KEY_FLAG | (CRYPT_ACQUIRE_SILENT_FLAG if self.silent else 0)
             if not self.crypt32.CryptAcquireCertificatePrivateKey(
                 ctx, flags, None, ctypes.byref(key), ctypes.byref(spec), ctypes.byref(caller_frees)
             ):
@@ -263,7 +266,7 @@ class _Win32:
         info = self.BCRYPT_PKCS1_PADDING_INFO(alg_id)
         data = bytes(data)
         size = self.wt.DWORD(0)
-        flags = BCRYPT_PAD_PKCS1 | NCRYPT_SILENT_FLAG
+        flags = BCRYPT_PAD_PKCS1 | (NCRYPT_SILENT_FLAG if self.silent else 0)
         status = self.ncrypt.NCryptSignHash(key, ctypes.byref(info), data, len(data), None, 0, ctypes.byref(size), flags)
         if status:
             return status & 0xFFFFFFFF, None
@@ -286,12 +289,14 @@ class WindowsStoreSigner(Signer):
     label = r"Repositório do Windows (CurrentUser\My)"
     signs_raw_hash = True
 
-    def __init__(self, api=None):
+    def __init__(self, api=None, interactive=False):
+        """`interactive`: deixa o driver/CSP abrir a janela de PIN dele (login). Sem isso, nada de janela."""
         if api is None:
             if sys.platform != "win32":
                 raise RuntimeError("GERID_SIGNER=windows só funciona no Windows (repositório de certificados + CNG).")
-            api = _Win32()
+            api = _Win32(silent=not interactive)
         self._api = api
+        self.interactive = interactive
         self._guard = PinGuard()
         self._pin = None
         self._keys = {}  # identificador → (handle NCrypt, se somos nós que liberamos)
@@ -363,11 +368,15 @@ class WindowsStoreSigner(Signer):
         kind = classify(error.code)
         if kind == "pin":
             self._pin = None
-            raise self._guard.fail(
-                f"O Windows recusou o PIN ({PIN_ERRORS[error.code]}). "
-                "Confira o PIN gravado no cofre antes da próxima execução."
-            ) from None
+            where = ("Confira o PIN antes de digitá-lo de novo na janela do driver." if self.interactive
+                     else "Confira o PIN gravado no cofre antes da próxima execução.")
+            raise self._guard.fail(f"O Windows recusou o PIN ({PIN_ERRORS[error.code]}). {where}") from None
         if kind == "interaction":
+            if self.interactive:
+                raise RuntimeError(
+                    f"A janela de PIN do driver foi cancelada ou não pôde ser exibida ({INTERACTION_ERRORS[error.code]}). "
+                    "Nada foi repetido; rode de novo numa sessão com área de trabalho e digite o PIN na janela."
+                ) from None
             raise RuntimeError(
                 f"A chave pede interação (janela de PIN ou confirmação: {INTERACTION_ERRORS[error.code]}). "
                 + ("Informe o PIN (unlock) para assinar sem janela." if not self._pin else

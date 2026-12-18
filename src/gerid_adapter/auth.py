@@ -3,7 +3,8 @@
 Passos (cada um devolve um resultado tipado ou levanta `FalhaSessao` com um
 `Motivo` e mensagem em português):
 
-1. `login`: um C_Login no token A3 + handshake mTLS na 8443 + GET no CAS: grava o TGC.
+1. `login`: um C_Login no token A3 (ou o assinador de GERID_SIGNER) + handshake mTLS na 8443 +
+   GET no CAS: grava o TGC.
 2. `authorize`: OAuth implícito do portal com o TGC; envia o TOTP no máximo uma vez.
 3. `complete_session`: troca do access_token + papel; grava os JWTs e o estado do portal.
 4. `logout`: GET /cas/logout com o TGC.
@@ -35,6 +36,7 @@ from gerid_adapter import pin as pin_store
 from gerid_adapter import session as session_mod
 from gerid_adapter import token as token_mod
 from gerid_adapter import totp
+from gerid_adapter.signers import select as signer_select
 from gerid_adapter.http import GERID_HOST, MTLS_PORT, CasHttp, tcp_target, to_tlslite_chain
 from gerid_adapter.tlskey import Pkcs11RSAKey
 
@@ -320,16 +322,64 @@ class Login:
     handshake: object
     assinaturas: int
     pagina_salva: bool
+    assinador: str = "pkcs11"  # "pkcs11", "windows" ou "pfx": de onde veio a chave
 
 
 def _vault_reason(error, missing):
     return Motivo.COFRE_INACESSIVEL if "inacessível" in str(error) else missing
 
 
+def _requested_signer():
+    """O GERID_SIGNER pedido, como escrito (para mensagens); o padrão é o token PKCS#11 de sempre."""
+    return os.environ.get(signer_select.SIGNER_ENV, "").strip().lower() or "pkcs11"
+
+
+def _open_signer(module, interactive=False):
+    """Abre o assinador de GERID_SIGNER. Não lê segredo nenhum: a senha do A1 vem do cofre depois."""
+    return signer_select.open_signer(module=module, interactive=interactive)
+
+
+def _signer_kind(signer, requested):
+    kind = getattr(signer, "kind", requested)
+    return kind if kind in signer_select.KINDS else requested
+
+
+def _unavailable(requested, error):
+    if requested == "pkcs11":
+        return f"Token A3 indisponível: {error}"
+    return f"Assinador {requested} (GERID_SIGNER) indisponível: {error}"
+
+
+def _holder_name(cert):
+    return cert.subject.get_attributes_for_oid(x509.NameOID.COMMON_NAME)[0].value
+
+
+def _unlock_from_vault(signer, leaf=None):
+    """Lê o PIN/senha do cofre e faz UMA tentativa no assinador. PinError nunca é repetido nem
+    seguido de outro assinador: vira FalhaSessao e o login para aqui."""
+    unsafe = signer.unsafe_pin_state()
+    if unsafe:
+        raise FalhaSessao(Motivo.PIN_INSEGURO, "Login automático cancelado: " + "; ".join(unsafe) + ".")
+    try:
+        pin = pin_store.get_pin(signer.pin_id(leaf))
+    except LookupError as error:
+        raise FalhaSessao(_vault_reason(error, Motivo.PIN_AUSENTE), str(error)) from None
+    try:
+        signer.unlock(pin)  # pkcs11: um único C_Login; pfx: abre o arquivo uma vez
+    except token_mod.PinError as error:
+        reason = Motivo.PIN_INSEGURO if str(error).startswith("Login automático cancelado") else Motivo.PIN_RECUSADO
+        raise FalhaSessao(reason, str(error)) from None
+    except Exception as error:
+        raise FalhaSessao(Motivo.TOKEN_A3, str(error)) from None
+    finally:
+        pin = None
+
+
 def login(state_dir=None, module=None, path=CAS_PATH, on_event=None):
     """Um C_Login no token + handshake mTLS + GET no CAS; grava os cookies (TGC).
 
-    Sonda a 8443 antes de tocar no token. PIN recusado nunca é repetido.
+    O assinador vem de GERID_SIGNER (padrão: token A3 por PKCS#11, como sempre). Sonda a 8443 antes
+    de tocar no assinador. PIN recusado nunca é repetido nem tentado em outro assinador.
     """
     folder = paths.state_dir(state_dir)
     target_host, target_port = tcp_target(HOST, PORT)
@@ -344,40 +394,46 @@ def login(state_dir=None, module=None, path=CAS_PATH, on_event=None):
         raise FalhaSessao(Motivo.REDE_8443, f"Sem rota TCP para {where} ({detail}).", (hint,))
     if via_tunnel:
         _emit(on_event, "aviso", f"Túnel ok ({check_host}:{target_port}); mTLS termina na Dataprev.")
+    requested = _requested_signer()
     try:
-        token = token_mod.Token(module)
+        token = _open_signer(module, interactive=True)
     except Exception as error:
-        raise FalhaSessao(Motivo.SEM_TOKEN, f"Token A3 indisponível: {error}") from error
+        raise FalhaSessao(Motivo.SEM_TOKEN, _unavailable(requested, error)) from error
+    kind = _signer_kind(token, requested)
     try:
+        if kind != "pkcs11":
+            _emit(on_event, "detalhe", f"assinador: {kind} (GERID_SIGNER)")
+        if kind == "pfx":  # o A1 só mostra os certificados depois de aberto com a senha
+            _unlock_from_vault(token)
         try:
             ident, chain = token.end_entity()
         except Exception as error:
             raise FalhaSessao(Motivo.TOKEN_A3, f"Certificado do titular: {error}") from error
-        holder = chain[0].subject.get_attributes_for_oid(x509.NameOID.COMMON_NAME)[0].value
+        holder = _holder_name(chain[0])
         _emit(on_event, "token", rotulo=token.label, titular=holder)
-        unsafe = token.unsafe_pin_state()
-        if unsafe:
-            raise FalhaSessao(Motivo.PIN_INSEGURO, "Login automático cancelado: " + "; ".join(unsafe) + ".")
+        if kind == "pkcs11":
+            _unlock_from_vault(token, chain[0])
+            _emit(on_event, "detalhe", "login no token: OK (PIN lido do cofre)")
+        elif kind == "pfx":
+            _emit(on_event, "detalhe", "arquivo A1 aberto (senha lida do cofre)")
+        else:  # windows: sem PIN no cofre; se a chave pedir, a janela é do próprio driver
+            _emit(on_event, "detalhe", "repositório do Windows: sem PIN do cofre (o driver pede, se precisar)")
         try:
-            pin = pin_store.get_pin(token.serial)
-        except LookupError as error:
-            raise FalhaSessao(_vault_reason(error, Motivo.PIN_AUSENTE), str(error)) from None
-        try:
-            token.login(pin)  # um único C_Login; PinError não é repetido
+            handle = token.private_key(ident)
         except token_mod.PinError as error:
-            reason = Motivo.PIN_INSEGURO if str(error).startswith("Login automático cancelado") else Motivo.PIN_RECUSADO
-            raise FalhaSessao(reason, str(error)) from None
+            raise FalhaSessao(Motivo.PIN_RECUSADO, str(error)) from None
         except Exception as error:
             raise FalhaSessao(Motivo.TOKEN_A3, str(error)) from None
-        finally:
-            pin = None
-        _emit(on_event, "detalhe", "login no token: OK (PIN lido do cofre)")
-        key = Pkcs11RSAKey(token, token.private_key(ident), chain[0].public_key().public_numbers())
+        key = Pkcs11RSAKey(token, handle, chain[0].public_key().public_numbers())
         _emit(on_event, "aviso", f"\nHandshake COM certificado de cliente com {HOST}:{PORT}")
         url = f"https://{HOST}:{PORT}{path}"
         try:
             response = CasHttp(client_chain=to_tlslite_chain(chain), client_key=key).get(url)
+        except token_mod.PinError as error:  # PIN recusado na assinatura (janela do driver): não repete
+            raise FalhaSessao(Motivo.PIN_RECUSADO, str(error)) from None
         except Exception as error:
+            if isinstance(error.__cause__ or error.__context__, token_mod.PinError):
+                raise FalhaSessao(Motivo.PIN_RECUSADO, str(error.__cause__ or error.__context__)) from None
             raise FalhaSessao(Motivo.MTLS, f"Handshake mTLS/GET na 8443 falhou ({type(error).__name__}): {error}") from error
         _emit(on_event, "handshake", handshake=response.handshake, assinaturas=key.signatures)
         summary = summarize("pos-login", "GET", url, response, response.location)
@@ -390,7 +446,7 @@ def login(state_dir=None, module=None, path=CAS_PATH, on_event=None):
         _emit(on_event, "detalhe",
               f"{'página e cookies salvos' if saved else 'cookies salvos'} em {folder} (fora do git)")
         return Login(token.label, holder, "TGC" in response.cookies(), summary, response.handshake,
-                     key.signatures, saved)
+                     key.signatures, saved, kind)
     finally:
         token.close()
 
@@ -577,19 +633,23 @@ class Diagnostico:
     pin: Verificacao
     totp: Verificacao
     navegador: Verificacao | None = None
+    assinador: str | None = None  # "pkcs11", "windows", "pfx" ou "auto: <tipo>" (GERID_SIGNER)
 
     def como_dict(self):
-        """O dicionário de strings de sempre (compatibilidade: prefixos "ausente", "ok"...)."""
+        """O dicionário de strings de sempre (compatibilidade: prefixos "ausente", "ok"...), mais
+        "assinador" quando conhecido (chave acrescentada; as antigas não mudam)."""
         result = {"token": self.token.detalhe, "pin": self.pin.detalhe, "totp": self.totp.detalhe}
         if self.navegador is not None:
             result["navegador"] = self.navegador.detalhe
+        if self.assinador is not None:
+            result["assinador"] = self.assinador
         return result
 
     @classmethod
     def de_dict(cls, values):
         navegador = values.get("navegador")
         return cls(*(Verificacao.de_texto(values[k]) for k in ("token", "pin", "totp")),
-                   Verificacao.de_texto(navegador) if navegador else None)
+                   Verificacao.de_texto(navegador) if navegador else None, values.get("assinador"))
 
 
 def _browser_state():
@@ -612,39 +672,63 @@ def _totp_state():
         return Verificacao(Estado.COFRE, f"cofre inacessível ({error})")
 
 
+def _vault_check(pin_id, ok_text="ok (no cofre)"):
+    try:
+        pin_store.get_pin(pin_id)
+        return Verificacao(Estado.OK, ok_text)
+    except LookupError:
+        return Verificacao(Estado.AUSENTE, "ausente no cofre (grave com: uv run gerid-poc pin-set)")
+    except Exception as error:
+        return Verificacao(Estado.COFRE, f"cofre inacessível ({error})")
+
+
+def _signer_checks(signer, kind):
+    """(token, pin) do assinador aberto, sem PIN e sem assinar nada."""
+    if kind == "pfx":  # não abre o arquivo: só confere que existe e que a senha está no cofre
+        return (Verificacao(Estado.OK, f"{signer.label} ({signer.path})"),
+                _vault_check(signer.pin_id(), "ok (senha do A1 no cofre)"))
+    if kind == "windows":  # lista o repositório e escolhe o certificado: nada de chave nem janela
+        try:
+            ident, chain = signer.end_entity()
+        except Exception as error:
+            return (Verificacao(Estado.AUSENTE, f"ausente ({error})"), Verificacao(Estado.DESCONHECIDO, "desconhecido"))
+        provider = signer.provider(ident) if hasattr(signer, "provider") else None
+        token_check = Verificacao(Estado.OK, f"{signer.label}: {_holder_name(chain[0])}"
+                                  + (f"; provedor {provider}" if provider else ""))
+        return token_check, Verificacao(Estado.OK, "ok (sem PIN no cofre: o driver do Windows pede o PIN na janela dele, se precisar)")
+    lib = getattr(signer, "module", None)
+    token_check = Verificacao(
+        Estado.OK, f"{signer.label} (série {signer.serial})" + (f"; biblioteca {os.path.basename(lib)}" if lib else "")
+    )
+    unsafe = signer.unsafe_pin_state()
+    if unsafe:
+        return token_check, Verificacao(Estado.INSEGURO, "inseguro: " + "; ".join(unsafe))
+    return token_check, _vault_check(signer.pin_id())
+
+
 def diagnose(module=None):
-    """Pré-verificação local (sem rede, sem login): A3 plugado? PIN/TOTP no cofre? Chrome do captcha?
+    """Pré-verificação local (sem rede, sem login): assinador (A3 plugado?), PIN/TOTP no cofre?
+    Chrome do captcha? O assinador vem de GERID_SIGNER (padrão: token PKCS#11).
 
     Só estados, nunca segredos.
     """
     browser = _browser_state()
+    requested = _requested_signer()
     try:
-        token = token_mod.Token(module)
+        signer = _open_signer(module)
     except Exception as error:
         return Diagnostico(Verificacao(Estado.AUSENTE, f"ausente ({error})"),
-                           Verificacao(Estado.DESCONHECIDO, "desconhecido"), _totp_state(), browser)
+                           Verificacao(Estado.DESCONHECIDO, "desconhecido"), _totp_state(), browser, requested)
+    kind = _signer_kind(signer, requested)
     try:
-        lib = getattr(token, "module", None)
-        token_check = Verificacao(
-            Estado.OK, f"{token.label} (série {token.serial})" + (f"; biblioteca {os.path.basename(lib)}" if lib else "")
-        )
-        unsafe = token.unsafe_pin_state()
-        if unsafe:
-            pin_check = Verificacao(Estado.INSEGURO, "inseguro: " + "; ".join(unsafe))
-        else:
-            try:
-                pin_store.get_pin(token.serial)
-                pin_check = Verificacao(Estado.OK, "ok (no cofre)")
-            except LookupError:
-                pin_check = Verificacao(Estado.AUSENTE, "ausente no cofre (grave com: uv run gerid-poc pin-set)")
-            except Exception as error:
-                pin_check = Verificacao(Estado.COFRE, f"cofre inacessível ({error})")
+        token_check, pin_check = _signer_checks(signer, kind)
     finally:
         try:
-            token.close()
+            signer.close()
         except Exception:
             pass
-    return Diagnostico(token_check, pin_check, _totp_state(), browser)
+    return Diagnostico(token_check, pin_check, _totp_state(), browser,
+                       f"auto: {kind}" if requested == "auto" else kind)
 
 
 # --- trava ------------------------------------------------------------------------
