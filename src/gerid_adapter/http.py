@@ -11,7 +11,9 @@ GERID; SNI, Host e verificação do certificado continuam com o nome real.
 
 import json
 import os
+import select
 import socket
+import threading
 import time
 import warnings
 from dataclasses import dataclass, field
@@ -29,6 +31,8 @@ USER_AGENT = "gerid-adapter"
 MAX_BODY = 50_000_000  # relatórios consolidados passam de 2 MB em Base64
 GERID_HOST = "geridinss.dataprev.gov.br"
 MTLS_PORT = 8443  # única porta em que o certificado de cliente é apresentado
+KEEPALIVE_IDLE = 30  # segundos que uma conexão ociosa pode esperar no pool antes de ser descartada
+KEEPALIVE_POOL = 4  # conexões ociosas guardadas por destino
 
 
 @dataclass(frozen=True)
@@ -291,20 +295,103 @@ def read_response(connection, method=None, max_body=None):
     return bytes(data)
 
 
+class _CountingReader:
+    """Repassa `read()` contando quantos bytes da resposta chegaram."""
+
+    def __init__(self, connection):
+        self.connection = connection
+        self.received = 0
+
+    def read(self):
+        piece = self.connection.read()
+        if piece:
+            self.received += len(piece)
+        return piece
+
+
+def _close_quietly(connection):
+    try:
+        connection.close()
+    except (OSError, TLSError):
+        # Lendo só até o fim do corpo, o servidor pode já ter fechado o socket
+        # quando o close_notify sai; a resposta já está completa (ou o erro real já subiu).
+        pass
+
+
+def _peer_closed(connection):
+    """A conexão ociosa já tem algo para ler (FIN, alerta ou lixo): não serve para outro pedido."""
+    buffered = getattr(connection.sock, "_read_buffer", b"")
+    if buffered:
+        return True
+    raw = getattr(connection.sock, "socket", connection.sock)
+    try:
+        readable, _, _ = select.select([raw], [], [], 0)
+    except (OSError, ValueError):
+        return True
+    return bool(readable)
+
+
+def _message_end(data, method):
+    """Índice logo após o fim da resposta em `data`, ou None se ela só termina no fechamento."""
+    index = data.find(_HEAD_END)
+    if index < 0:
+        return None
+    head_len = index + 4
+    status, headers = _parse_head(data[:index])
+    kind, length = _framing(status, headers, method)
+    if kind == "none":
+        return head_len
+    if kind == "length":
+        return head_len + length
+    if kind == "chunked":
+        return _scan_chunks(data, head_len)[0]
+    return None
+
+
+def _reusable(response, data, method):
+    """A conexão pode levar outro pedido: HTTP/1.1, sem `Connection: close`, corpo delimitado e nada sobrando."""
+    if not response.status_line.startswith("HTTP/1.1 ") or response.status < 200:
+        return False
+    if any(token.strip().lower() == "close" for token in (response.header("Connection") or "").split(",")):
+        return False
+    return _message_end(data, method) == len(data)
+
+
+class StaleConnection(IncompleteResponse):
+    """A conexão reaproveitada foi fechada pelo servidor antes de qualquer byte da resposta."""
+
+
 class TlsHttp:
-    """Uma conexão por requisição (Connection: close), como o CAS espera de um navegador simples."""
+    """Cliente HTTP/1.1 sobre tlslite.
+
+    Padrão: uma conexão por requisição (`Connection: close`), como o CAS espera de um
+    navegador simples. Com `keep_alive=True` (só a API do portal), as conexões ociosas
+    ficam num pool por destino e são reaproveitadas entre requisições seguidas:
+
+    - cada conexão NOVA passa pelo handshake e pela verificação do certificado do
+      servidor antes de qualquer byte de dados (igual ao modo sem keep-alive);
+    - uma conexão só volta ao pool se a resposta for HTTP/1.1, sem `Connection: close`,
+      com corpo delimitado (Content-Length, chunked ou sem corpo) e nada além dela;
+    - se o servidor fechou a conexão ociosa e NENHUM byte da resposta chegou, um GET é
+      repetido uma vez numa conexão nova; qualquer outro método sobe o erro, sem repetir;
+    - cada conexão é usada por uma thread de cada vez (sai do pool enquanto está em uso).
+    """
 
     accept = "text/html,application/json,*/*"
 
-    def __init__(self, client_chain=None, client_key=None, user_agent=USER_AGENT):
+    def __init__(self, client_chain=None, client_key=None, user_agent=USER_AGENT, keep_alive=False):
         self.client_chain = client_chain
         self.client_key = client_key
         self.user_agent = user_agent
+        self.keep_alive = keep_alive
+        self._pool_lock = threading.Lock()
+        self._idle = {}  # (host, porta) -> [(conexão, handshake, ociosa desde)]
+        self.connections_opened = 0  # quantos handshakes este cliente fez (diagnóstico e testes)
 
     def _head(self, method, target, host_header, content_type, body, referer, cookies, headers):
         """Linhas do pedido (sem a linha em branco final), na ordem em que vão ao servidor."""
         lines = [f"{method} {target} HTTP/1.1", f"Host: {host_header}", f"User-Agent: {self.user_agent}",
-                 f"Accept: {self.accept}", "Connection: close"]
+                 f"Accept: {self.accept}", "Connection: keep-alive" if self.keep_alive else "Connection: close"]
         if content_type:
             lines += [f"Content-Type: {content_type}", f"Content-Length: {len(body)}",
                       f"Origin: https://{host_header}"]
@@ -315,6 +402,66 @@ class TlsHttp:
         for name, value in (headers or {}).items():
             lines.append(f"{name}: {value}")
         return lines
+
+    def _connect(self, hostname, port):
+        """Conexão nova: TCP (túnel, se houver) + handshake + verificação do servidor."""
+        # O túnel muda só o TCP: SNI, Host e verificação seguem com o nome real.
+        address = tcp_target(hostname, port)
+        sock = socket.create_connection(address, timeout=30)
+        connection = TLSConnection(sock)
+        try:
+            use_cert = self.client_chain is not None and port == MTLS_PORT
+            started = time.monotonic()
+            connection.handshakeClientCert(
+                self.client_chain if use_cert else None,
+                self.client_key if use_cert else None,
+                settings=tls_settings(),
+                serverName=hostname,
+            )
+            elapsed = time.monotonic() - started
+            server_cert = verify_server(connection, hostname)  # antes de qualquer byte de dados
+        except BaseException:
+            _close_quietly(connection)
+            raise
+        self.connections_opened += 1
+        handshake = Handshake(
+            connection.getVersionName(), connection.getCipherName(),
+            connection.getCipherImplementation(), elapsed, server_cert, address,
+        )
+        return connection, handshake
+
+    def _checkout(self, key):
+        """Uma conexão ociosa e ainda aberta para o destino, ou None."""
+        now = time.monotonic()
+        stale = []
+        found = None
+        with self._pool_lock:
+            entries = self._idle.get(key, [])
+            while entries:
+                connection, handshake, since = entries.pop()
+                if now - since <= KEEPALIVE_IDLE and not _peer_closed(connection):
+                    found = connection, handshake
+                    break
+                stale.append(connection)
+        for connection in stale:
+            _close_quietly(connection)
+        return found
+
+    def _checkin(self, key, connection, handshake):
+        with self._pool_lock:
+            entries = self._idle.setdefault(key, [])
+            if len(entries) < KEEPALIVE_POOL:
+                entries.append((connection, handshake, time.monotonic()))
+                return
+        _close_quietly(connection)
+
+    def close(self):
+        """Fecha as conexões ociosas (as em uso fecham ao terminar a requisição)."""
+        with self._pool_lock:
+            entries = [entry for items in self._idle.values() for entry in items]
+            self._idle.clear()
+        for connection, _, _ in entries:
+            _close_quietly(connection)
 
     def request(self, method, url, form=None, cookies=None, referer=None, headers=None, json_body=None):
         parts = urlsplit(url)
@@ -329,37 +476,65 @@ class TlsHttp:
         elif form is not None:
             body, content_type = urlencode(form).encode(), "application/x-www-form-urlencoded"
         lines = self._head(method, target, host_header, content_type, body, referer, cookies, headers)
+        payload = ("\r\n".join(lines) + "\r\n\r\n").encode() + body
+        if self.keep_alive:
+            return self._request_keep_alive(method, url, parts.hostname, port, payload)
 
-        # O túnel muda só o TCP: SNI, Host e verificação seguem com o nome real.
-        address = tcp_target(parts.hostname, port)
-        sock = socket.create_connection(address, timeout=30)
-        connection = TLSConnection(sock)
+        connection, handshake = self._connect(parts.hostname, port)
         try:
-            use_cert = self.client_chain is not None and port == MTLS_PORT
-            started = time.monotonic()
-            connection.handshakeClientCert(
-                self.client_chain if use_cert else None,
-                self.client_key if use_cert else None,
-                settings=tls_settings(),
-                serverName=parts.hostname,
-            )
-            elapsed = time.monotonic() - started
-            server_cert = verify_server(connection, parts.hostname)  # antes de qualquer byte de dados
-            handshake = Handshake(
-                connection.getVersionName(), connection.getCipherName(),
-                connection.getCipherImplementation(), elapsed, server_cert, address,
-            )
-            connection.write(("\r\n".join(lines) + "\r\n\r\n").encode() + body)
+            connection.write(payload)
             data = read_response(connection, method)
         finally:
-            try:
-                connection.close()
-            except (OSError, TLSError):
-                # Lendo só até o fim do corpo, o servidor pode já ter fechado o socket
-                # quando o close_notify sai; a resposta já está completa (ou o erro real já subiu).
-                pass
+            _close_quietly(connection)
         response = parse_response(url, data, method)
         response.handshake = handshake
+        return response
+
+    def _request_keep_alive(self, method, url, hostname, port, payload):
+        key = (hostname, port)
+        pooled = self._checkout(key)
+        if pooled is not None:
+            connection, handshake = pooled
+            reader = _CountingReader(connection)
+            try:
+                connection.write(payload)
+                data = read_response(reader, method)
+                if not data:
+                    raise IncompleteResponse("O servidor fechou a conexão sem enviar resposta.")
+            except Exception as error:
+                _close_quietly(connection)
+                timed_out = isinstance(error, TimeoutError) or isinstance(error.__cause__, TimeoutError)
+                if reader.received or timed_out or not isinstance(error, (IncompleteResponse, OSError, TLSError)):
+                    raise
+                if method.upper() != "GET":
+                    raise StaleConnection(
+                        f"A conexão reaproveitada foi fechada pelo servidor antes da resposta; o {method} "
+                        "não foi repetido (confira se ele chegou antes de tentar de novo)."
+                    ) from error
+                # GET sem nenhum byte de resposta: o servidor fechou a ociosa; repete numa conexão nova.
+            else:
+                return self._finish(key, url, method, connection, handshake, data)
+        connection, handshake = self._connect(hostname, port)
+        try:
+            connection.write(payload)
+            data = read_response(connection, method)
+        except BaseException:
+            _close_quietly(connection)
+            raise
+        return self._finish(key, url, method, connection, handshake, data)
+
+    def _finish(self, key, url, method, connection, handshake, data):
+        try:
+            response = parse_response(url, data, method)
+            reusable = _reusable(response, data, method)
+        except BaseException:
+            _close_quietly(connection)
+            raise
+        response.handshake = handshake
+        if reusable:
+            self._checkin(key, connection, handshake)
+        else:
+            _close_quietly(connection)
         return response
 
     def get(self, url, cookies=None, referer=None, headers=None):
