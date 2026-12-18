@@ -434,7 +434,7 @@ def test_tunnel_diverts_only_tcp_and_sends_client_cert_on_8443(server_identity, 
     info = {}
     payload = b"HTTP/1.1 302 Found\r\nLocation: /x\r\nSet-Cookie: TGC=abc; Path=/\r\nContent-Length: 0\r\n\r\n"
     port, thread, seen = _serve(server_identity, payload, req_cert=True, info=info)
-    monkeypatch.setenv("GERID_TUNNEL", f"127.0.0.1:{port}")
+    monkeypatch.setenv("GERID_TUNNEL", f"localhost:{port}")
     transport = http.CasHttp(client_chain=to_tlslite_chain([client_cert]), client_key=client_key)
     response = transport.get(f"https://{http.GERID_HOST}:8443/cas/login")
     thread.join(timeout=10)
@@ -445,7 +445,7 @@ def test_tunnel_diverts_only_tcp_and_sends_client_cert_on_8443(server_identity, 
     assert seen[0].split(b"\r\n")[1] == f"Host: {http.GERID_HOST}:8443".encode()
     assert info["client_chain"] is not None and info["client_chain"].getNumCerts() == 1
     shake = response.handshake
-    assert shake.tcp_target == ("127.0.0.1", port) and shake.server_cert == "CERT"
+    assert shake.tcp_target == ("localhost", port) and shake.server_cert == "CERT"
     assert shake.version and shake.cipher and shake.elapsed >= 0
 
 
@@ -454,7 +454,7 @@ def test_tunnel_443_never_sends_client_cert(server_identity, record_verify, monk
     info = {}
     port, thread, seen = _serve(server_identity, b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
                                 req_cert=True, info=info)
-    monkeypatch.setenv("GERID_TUNNEL_443", f"127.0.0.1:{port}")
+    monkeypatch.setenv("GERID_TUNNEL_443", f"localhost:{port}")
     transport = http.CasHttp(client_chain=to_tlslite_chain([client_cert]), client_key=client_key)
     assert transport.get(f"https://{http.GERID_HOST}/cas/oauth2.0/authorize?a=1").body == b"ok"
     thread.join(timeout=10)

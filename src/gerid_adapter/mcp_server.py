@@ -34,11 +34,10 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import Field
 
-from gerid_adapter import docs
+from gerid_adapter import auth, docs
 from gerid_adapter import recaptcha as recaptcha_mod
-from gerid_adapter.api import ApiError, CaptchaChallenge, PortalApi, seconds_left
+from gerid_adapter.api import ApiError, CaptchaChallenge, PortalApi
 from gerid_adapter.paths import state_dir
-from gerid_adapter.poc import ensure_session
 from gerid_adapter.session import js_now, read_state
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True)
@@ -96,54 +95,52 @@ def _mint(state_dir, backend=None):
 
 
 def do_ensure(state_dir=None):
-    """Garante sessão válida (renova sozinho o que expirou)."""
+    """Garante sessão válida (renova sozinho o que expirou). O núcleo não escreve no stdout."""
     state_dir = Path(state_dir or _state_dir())
-    before = None
-    token_file = state_dir / "ifs_auth.jwt"
-    if token_file.exists():
-        before = token_file.stat().st_mtime
-    if ensure_session(argparse.Namespace(dir=str(state_dir), module=None)):
+    try:
+        result = auth.ensure(state_dir)
+    except auth.FalhaSessao as error:
         problems = do_diagnose()
         details = "; ".join(f"{item['item']}: {item['estado']}" for item in problems["problemas"])
+        hint = ("Conecte o token A3 e confira os segredos no cofre"
+                if error.motivo not in (auth.Motivo.TOTP_RECUSADO, auth.Motivo.TROCA_FALHOU, auth.Motivo.REDE)
+                else "Não repeti nada que exija o TOTP ou o PIN; tente de novo em instantes")
         raise RuntimeError(
-            f"renovação da sessão falhou ({details or 'sem causa aparente'}). "
-            "Conecte o token A3 e confira os segredos no cofre"
-        )
-    token = (state_dir / "ifs_auth.jwt").read_text(encoding="utf-8").strip()
-    after = token_file.stat().st_mtime if token_file.exists() else None
-    return {"ok": True, "refreshed": before is None or after != before,
-            "valid_minutes": seconds_left(token) // 60}
+            f"renovação da sessão falhou [{error.motivo}] ({error}"
+            + (f"; {details}" if details else "") + f"). {hint}"
+        ) from error
+    return {"ok": True, "refreshed": result.renovada, "valid_minutes": result.minutos}
 
 
 def do_end_session(state_dir=None):
     """Encerra a sessão no GERID e apaga os tokens locais (os downloads ficam)."""
-    from gerid_adapter.poc import end_session
+    return auth.end_session(Path(state_dir or _state_dir()))
 
-    return end_session(Path(state_dir or _state_dir()))
+
+_PROBLEM_LABELS = (("token A3", "token"), ("PIN", "pin"), ("TOTP", "totp"))
 
 
 def do_diagnose():
     """Pré-verificação para o agente: A3? PIN/TOTP? Rede? (sem segredos)."""
     from gerid_adapter import net as netprobe
-    from gerid_adapter.poc import diagnose
 
-    state = diagnose()
+    state = auth.diagnose()
     net = netprobe.gerid_status()
     problems = [
-        {"item": name, "estado": value}
-        for name, value in (("token A3", state["token"]), ("PIN", state["pin"]), ("TOTP", state["totp"]))
-        if value.startswith(("ausente", "inseguro", "cofre"))
+        {"item": label, "estado": getattr(state, name).detalhe}
+        for label, name in _PROBLEM_LABELS
+        if getattr(state, name).bloqueia
     ]
     if net["tcp_8443"].startswith("falhou"):
         problems.append({"item": "rede", "estado": net["veredito"]})
-    browser = state.get("navegador")
-    if browser and browser.startswith("ausente"):
-        problems.append({"item": "navegador do captcha", "estado": browser})
-    result = {"problemas": problems, "token": state["token"], "pin": state["pin"],
-              "totp": state["totp"], "rede_443": net["tcp_443"], "rede_8443": net["tcp_8443"],
+    browser = state.navegador
+    if browser is not None and browser.estado is auth.Estado.AUSENTE:
+        problems.append({"item": "navegador do captcha", "estado": browser.detalhe})
+    result = {"problemas": problems, "token": state.token.detalhe, "pin": state.pin.detalhe,
+              "totp": state.totp.detalhe, "rede_443": net["tcp_443"], "rede_8443": net["tcp_8443"],
               "egress_ip": net["egress_ip"], "veredito_rede": net["veredito"]}
-    if browser:
-        result["navegador"] = browser
+    if browser is not None:
+        result["navegador"] = browser.detalhe
     return result
 
 
@@ -510,7 +507,8 @@ def _prepare_browser_in_background():
 async def _call(operation, label, budget=None):
     # Sem redirect_stdout aqui (troca global, insegura entre threads): o stdio_server
     # do mcp>=2.3 desvia o fd 1 para o stderr enquanto serve, e o main() tira o
-    # buffer do sys.stdout para nada sobrar para o pipe no encerramento.
+    # buffer do sys.stdout para nada sobrar para o pipe no encerramento. A sessão
+    # (auth.py) não imprime nada; a proteção fica para o resto (captcha, bibliotecas).
     try:
         # Playwright sync (mint do captcha) não roda dentro do loop: vai para uma thread.
         pending = operation if hasattr(operation, "__await__") else asyncio.to_thread(operation)
@@ -698,7 +696,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     _prepare_browser_in_background()
     if not args.http:
-        # Os prints da cascata (poc.py) vão para o fd 1, que o stdio_server desvia
+        # Qualquer print de dentro de uma ferramenta (o núcleo da sessão não imprime, mas
+        # bibliotecas e o captcha podem) vai para o fd 1, que o stdio_server desvia
         # para o stderr enquanto serve. Sem buffer, cada print sai na hora; com
         # buffer, o texto retido era despejado no pipe JSON-RPC quando o fd 1
         # volta ao protocolo no encerramento (o cliente recebia JSON inválido).

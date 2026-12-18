@@ -283,11 +283,11 @@ def test_mint_failure_is_actionable(monkeypatch):
 
 
 def test_do_diagnose_lists_only_problems(monkeypatch):
-    from gerid_adapter import poc as poc_mod
+    from gerid_adapter import auth
 
     monkeypatch.setattr(
-        poc_mod, "diagnose",
-        lambda: {"token": "T (série 1)", "pin": "ok (no cofre)", "totp": "ausente no cofre (grave com: x)"},
+        auth, "diagnose",
+        lambda module=None: auth.Diagnostico.de_dict({"token": "T (série 1)", "pin": "ok (no cofre)", "totp": "ausente no cofre (grave com: x)"}),
     )
     monkeypatch.setattr(
         "gerid_adapter.net.gerid_status",
@@ -300,11 +300,11 @@ def test_do_diagnose_lists_only_problems(monkeypatch):
 
 
 def test_do_diagnose_flags_dead_port(monkeypatch):
-    from gerid_adapter import poc as poc_mod
+    from gerid_adapter import auth
 
     monkeypatch.setattr(
-        poc_mod, "diagnose",
-        lambda: {"token": "T (série 1)", "pin": "ok (no cofre)", "totp": "ok (no cofre)"},
+        auth, "diagnose",
+        lambda module=None: auth.Diagnostico.de_dict({"token": "T (série 1)", "pin": "ok (no cofre)", "totp": "ok (no cofre)"}),
     )
     monkeypatch.setattr(
         "gerid_adapter.net.gerid_status",
@@ -545,3 +545,29 @@ def test_get_process_saves_in_configured_folder_and_reports_saved_as(monkeypatch
     assert first["savedAs"] == "74062872-processo.pdf"
     assert (tmp_path / "docs" / "74062872-processo.pdf").is_file()
     assert mcp.do_get_process("74062872", portal=Portal())["savedAs"] == "74062872-processo.pdf"  # cópia reutilizada
+
+
+def test_do_ensure_keeps_its_json_and_writes_nothing_to_stdout(monkeypatch, tmp_path, capsys):
+    from gerid_adapter import auth
+
+    results = iter([auth.Resultado(auth.Acao.REUSADA, 3000), auth.Resultado(auth.Acao.AUTHORIZE, 3599)])
+    seen = []
+    monkeypatch.setattr(auth, "ensure", lambda folder, module=None, on_event=None: seen.append(folder) or next(results))
+    assert mcp.do_ensure(tmp_path) == {"ok": True, "refreshed": False, "valid_minutes": 50}
+    assert mcp.do_ensure(tmp_path) == {"ok": True, "refreshed": True, "valid_minutes": 59}
+    assert seen == [tmp_path, tmp_path]
+    assert capsys.readouterr().out == ""
+
+
+def test_do_ensure_failure_carries_the_structured_reason(monkeypatch, tmp_path, capsys):
+    from gerid_adapter import auth
+
+    def refuse(folder, module=None, on_event=None):
+        raise auth.FalhaSessao(auth.Motivo.TOTP_RECUSADO, "O código TOTP não foi aceito.", totp_enviado=True)
+
+    monkeypatch.setattr(auth, "ensure", refuse)
+    monkeypatch.setattr(mcp, "do_diagnose", lambda: {"problemas": []})
+    with pytest.raises(RuntimeError, match=r"\[totp_recusado\].*TOTP não foi aceito") as caught:
+        mcp.do_ensure(tmp_path)
+    assert isinstance(caught.value.__cause__, auth.FalhaSessao)
+    assert capsys.readouterr().out == ""
