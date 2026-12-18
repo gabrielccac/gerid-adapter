@@ -247,7 +247,7 @@ class RespostaCas:
     pagina: PageView | None  # quando o corpo é HTML
 
 
-def _summary(passo, metodo, url, response, location=None):
+def summarize(passo, metodo, url, response, location=None):
     html = bool(response.body) and b"<html" in response.body[:2000].lower()
     return RespostaCas(
         passo, metodo, hide_query(url), response.status, response.status_line, len(response.body),
@@ -380,7 +380,7 @@ def login(state_dir=None, module=None, path=CAS_PATH, on_event=None):
         except Exception as error:
             raise FalhaSessao(Motivo.MTLS, f"Handshake mTLS/GET na 8443 falhou ({type(error).__name__}): {error}") from error
         _emit(on_event, "handshake", handshake=response.handshake, assinaturas=key.signatures)
-        summary = _summary("pos-login", "GET", url, response, response.location)
+        summary = summarize("pos-login", "GET", url, response, response.location)
         _emit(on_event, "resposta", resposta=summary)
         folder = _folder(folder)
         cookies = load_cookies(folder)
@@ -435,7 +435,7 @@ def authorize(state_dir=None, on_event=None):
         cookies.update(response.cookies())
         save_cookies(folder, cookies)
         location = urljoin(url, response.header("Location").strip()) if response.header("Location") else ""
-        _emit(on_event, "resposta", resposta=_summary(f"authorize-{hop}", "GET", url, response, location))
+        _emit(on_event, "resposta", resposta=summarize(f"authorize-{hop}", "GET", url, response, location))
         save_page(folder, f"authorize-{hop}", response)
         if not location:
             page = parse_page(response.body)
@@ -465,7 +465,7 @@ def authorize(state_dir=None, on_event=None):
             cookies.update(response.cookies())
             save_cookies(folder, cookies)
             location = urljoin(url, response.header("Location").strip()) if response.header("Location") else ""
-            _emit(on_event, "resposta", resposta=_summary(f"authorize-{hop}b", "POST", action, response, location))
+            _emit(on_event, "resposta", resposta=summarize(f"authorize-{hop}b", "POST", action, response, location))
             save_page(folder, f"authorize-{hop}b", response)
             if not location:
                 _emit(on_event, "detalhe", "(sem redirecionamento após o código: provavelmente recusado; não vou repetir)")

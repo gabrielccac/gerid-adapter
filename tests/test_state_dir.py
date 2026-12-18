@@ -10,7 +10,8 @@ from pathlib import Path
 import pytest
 
 from gerid_adapter import api as api_mod
-from gerid_adapter import paths, poc
+from gerid_adapter import auth, paths, poc
+from gerid_adapter.http import Response
 from gerid_adapter import session as session_mod
 
 REPO_LOCAL = Path(__file__).resolve().parents[1] / ".local"
@@ -64,18 +65,18 @@ def _fake_network(monkeypatch):
     """CAS (authorize) e troca de token simulados: nenhum byte sai da máquina."""
     hops = []
 
-    class Connection:
-        def close(self):
+    class FakeCas:
+        def __init__(self, *args, **kwargs):
             pass
 
-    def http_get(connection, target, port=443, cookies=None):
-        hops.append((target, dict(cookies or {})))
-        return ("HTTP/1.1 302 Found",
-                ["Location: https://atendimento.inss.gov.br/#access_token=AT-novo&expires_in=600&token_type=bearer",
-                 "Set-Cookie: CASPRIVACY=1; Path=/"], b"")
+        def get(self, url, cookies=None, referer=None, headers=None):
+            hops.append((url, dict(cookies or {})))
+            return Response(url, 302, [
+                ("Location", "https://atendimento.inss.gov.br/#access_token=AT-novo&expires_in=600&token_type=bearer"),
+                ("Set-Cookie", "CASPRIVACY=1; Path=/"),
+            ], b"", "HTTP/1.1 302 Found")
 
-    monkeypatch.setattr(poc, "connect", lambda *a, **k: (Connection(), None, 0.0))
-    monkeypatch.setattr(poc, "http_get", http_get)
+    monkeypatch.setattr(auth, "CasHttp", FakeCas)
     monkeypatch.setattr(session_mod, "make_transport", lambda: object())
     monkeypatch.setattr(session_mod, "exchange", lambda transport, at: jwt(3600, rawRoles=[{"id": 1}]))
     fresh = jwt(3600, nome="FULANA", cpf="00000000000")
@@ -109,6 +110,7 @@ def test_cascade_reads_and_writes_only_in_gerid_state_dir(monkeypatch, isolated)
     old = time.time() - 3600
     os.utime(state / "ifs_auth.jwt", (old, old))
     hops, fresh = _fake_network(monkeypatch)
+    monkeypatch.setenv("GERID_DEBUG_PAGES", "1")  # as páginas de depuração também vão para a pasta certa
 
     # Sem --dir: a pasta sai só da variável.
     assert poc.ensure_session(argparse.Namespace(module=None)) == 0
@@ -130,7 +132,7 @@ def test_cascade_reads_and_writes_only_in_gerid_state_dir(monkeypatch, isolated)
     assert seen["ifs_auth"] == fresh
 
     # Logout apaga da mesma pasta.
-    monkeypatch.setattr(poc, "_server_logout", lambda cookies: (True, "HTTP/1.1 302"))
+    monkeypatch.setattr(auth, "logout", lambda cookies: (True, "HTTP/1.1 302"))
     result = mcp.do_end_session()
     assert "ifs_auth.jwt" in result["arquivosApagados"] and not (state / "ifs_auth.jwt").exists()
 
@@ -156,8 +158,12 @@ def test_cli_dir_wins_for_the_whole_cascade(monkeypatch, isolated, tmp_path):
 def test_login_and_watch_receive_the_state_dir(monkeypatch, isolated):
     state, _ = isolated
     seen = []
-    monkeypatch.setattr(poc, "cmd_login", lambda args: seen.append(("login", args.dir)) or 0)
-    monkeypatch.setattr(poc, "_try_authorize", lambda folder: seen.append(("authorize", str(folder))) or True)
+    monkeypatch.setattr(auth, "login", lambda folder, module=None, on_event=None:
+                        seen.append(("login", str(folder))) or auth.Login("T", "F", True, None, None, 1, False))
+    monkeypatch.setattr(auth, "authorize", lambda folder, on_event=None:
+                        seen.append(("authorize", str(folder))) or auth.Autorizacao({"access_token": "AT-1"}, True))
+    monkeypatch.setattr(auth, "complete_session", lambda folder, fragment=None, on_event=None:
+                        auth.Sessao("P", "Papel", "N", "C", 3600, folder))
     import gerid_adapter.net as net_mod
 
     monkeypatch.setattr(net_mod, "wait_for_port", lambda **k: True)
@@ -166,13 +172,19 @@ def test_login_and_watch_receive_the_state_dir(monkeypatch, isolated):
     assert (state / "session.lock").exists()
 
 
-def test_save_state_uses_the_given_folder(isolated, tmp_path):
+def test_cookies_and_debug_pages_use_the_given_folder(isolated, tmp_path, monkeypatch):
     state, sentinel = isolated
-    poc.save_state("pagina", "HTTP/1.1 200", ["Set-Cookie: TGC=x; Path=/"], b"<html></html>")
+    page = Response("", 200, [("Set-Cookie", "TGC=x; Path=/")], b"<html></html>", "HTTP/1.1 200")
+    folder = auth._folder(None)  # sem pasta explícita: GERID_STATE_DIR
+    auth.save_cookies(folder, page.cookies())
     assert json.loads((state / "cookies.json").read_text(encoding="utf-8")) == {"TGC": "x"}
+    assert auth.save_page(folder, "pagina", page) is False and not (state / "pagina.html").exists()
+    monkeypatch.setenv("GERID_DEBUG_PAGES", "1")
     other = tmp_path / "outra"
-    poc.save_state("pagina", "HTTP/1.1 200", [], b"", other)
+    other.mkdir()
+    assert auth.save_page(other, "pagina", page) is True
     assert (other / "pagina.html").exists() and not sentinel.exists()
+    assert "TGC=<oculto>" in (other / "pagina.headers.txt").read_text(encoding="utf-8")
 
 
 def test_load_token_default_follows_the_variable(isolated):
