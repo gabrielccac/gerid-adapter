@@ -1,18 +1,28 @@
-"""Chrome de verdade no macOS: sobe sem roubar o foco, executa JavaScript, timers vivos, encerra limpo.
+"""Chrome de verdade no macOS, em cada modo de ``INSS_CHROME_MAC``: sobe, executa JavaScript,
+timers vivos, encerra limpo; o modo ``discreto`` (padrão) também não muda o app da frente.
 
 Só roda no macOS com o Google Chrome instalado (o runner `macos-latest` do GitHub Actions tem).
 A página vem de um servidor HTTP local: nada de portal do INSS, Google ou internet.
 As medições saem no resumo de avisos do pytest (e no resumo do job, no GitHub Actions).
+
+Ressalvas do runner: o app da frente inicial é ``UserNotificationCenter``/``Finder`` (não há
+usuário) e o Chrome do Homebrew Cask vem com ``com.apple.quarantine`` nunca aprovado; por isso
+o ``open`` (modos ``oculto``/``fundo``) fica pendurado (sem a quarentena, devolve em menos de
+1 s: medido). Esses modos são medidos
+numa cópia sem quarentena, como num Mac em que o Chrome já foi aberto uma vez.
 """
 
 import http.server
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import warnings
+from pathlib import Path
 
 import pytest
 
@@ -89,14 +99,56 @@ def _report(line):
             out.write(f"- {line}\n")
 
 
+def _quarantined(path):
+    try:
+        return "com.apple.quarantine" in subprocess.run(
+            ["xattr", str(path)], capture_output=True, text=True, timeout=10).stdout
+    except Exception:
+        return False
+
+
+@pytest.fixture(scope="module")
+def chrome_aprovado():
+    """Chrome cujo ``.app`` o LaunchServices abre sem o diálogo do Gatekeeper.
+
+    No runner o pacote vem com ``com.apple.quarantine`` (Homebrew Cask) e o ``open`` fica
+    pendurado (medido: mais de 30 s, sem processo do Chrome). Uma cópia sem a quarentena
+    equivale ao Mac de um usuário que já abriu o Chrome.
+    """
+    try:
+        chrome = recaptcha.chrome_executable()
+    except recaptcha.ChromeNotFound:
+        pytest.skip("Google Chrome não instalado")
+    bundle = recaptcha._app_bundle(chrome)
+    if bundle is None or not _quarantined(bundle):
+        yield chrome, False
+        return
+    root = tempfile.mkdtemp(prefix="gerid-teste-app-")
+    copy = os.path.join(root, bundle.name)
+    try:
+        subprocess.run(["ditto", str(bundle), copy], check=True, timeout=300)
+        subprocess.run(["xattr", "-dr", "com.apple.quarantine", copy], check=True, timeout=120)
+        yield os.path.join(copy, "Contents", "MacOS", Path(chrome).name), True
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+# Modo silencioso: o critério inteiro (app da frente, timers >= 80%, JavaScript) é exigido.
+SILENCIOSOS = {"discreto"}
+
+
 @pytest.mark.parametrize("mode", ["discreto", "oculto", "fundo", "normal"])
-def test_chrome_real_no_mac(monkeypatch, local_page, mode):
+def test_chrome_real_no_mac(monkeypatch, local_page, chrome_aprovado, mode):
     from playwright.sync_api import sync_playwright
 
     try:
         chrome = recaptcha.chrome_executable()
     except recaptcha.ChromeNotFound:
         pytest.skip("Google Chrome não instalado")
+    measured = {}
+    if mode in ("oculto", "fundo"):
+        chrome, copied = chrome_aprovado
+        measured["copia_sem_quarentena"] = copied
     monkeypatch.setenv("INSS_CHROME_MAC", mode)
     monkeypatch.setattr(recaptcha, "_PERSISTENT", {"process": None, "port": None, "profile": None, "atexit": True})
 
@@ -104,12 +156,11 @@ def test_chrome_real_no_mac(monkeypatch, local_page, mode):
     started = time.monotonic()
     port = None
     handle = profile = None
-    measured = {}
     try:
         port = recaptcha._persistent_port(chrome)
         handle, profile = recaptcha._PERSISTENT["process"], recaptcha._PERSISTENT["profile"]
         measured["subida_s"] = round(time.monotonic() - started, 1)
-        quiet = mode != "normal"
+        quiet = mode in SILENCIOSOS
         assert isinstance(handle, recaptcha._ChromeMac) is (mode in ("oculto", "fundo"))
         # (a) porta CDP de pé e JavaScript rodando numa página local
         assert recaptcha._cdp_alive(port)
@@ -138,9 +189,10 @@ def test_chrome_real_no_mac(monkeypatch, local_page, mode):
         front_after = _front_app()
         measured["frente_antes/apos_subir/apos_uso"] = f"{front_before}/{front_after_launch}/{front_after}"
         measured["chrome_na_lista_de_visiveis"] = _chrome_visible()
+        measured["chrome_veio_para_a_frente"] = "Chrome" in f"{front_after_launch}{front_after}"
+        # timers a pelo menos ~80% do esperado, em todos os modos
+        assert (t1 - t0) >= 0.8 * expected, f"timers estrangulados com o app {mode}: {measured}"
         if quiet:
-            # critério do modo silencioso: timers a pelo menos ~80% do esperado
-            assert (t1 - t0) >= 0.8 * expected, f"timers estrangulados com o app {mode}: {measured}"
             # (c) o app da frente não mudou
             if front_before is not None and front_after is not None:
                 assert front_after_launch == front_before and front_after == front_before, measured
