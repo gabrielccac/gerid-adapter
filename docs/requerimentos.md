@@ -1,6 +1,6 @@
 # Requerimentos: BPC/LOAS e Auxílio-Acidente
 
-O comando `gerid-req` segue o desenho do `gerid-sm`: `preparar` percorre o formulário do GERID até a última validação e **não envia nada**; `protocolar` cria o requerimento **somente** com o código de confirmação de uma preparação revisada, da mesma versão dos dados e dos anexos. Usa a mesma sessão do `gerid-adapter` e as mesmas rotas do salário-maternidade, trocando o serviço.
+O comando `gerid-req` segue o desenho do `gerid-sm`: `preparar` percorre o formulário do GERID até a última validação e **não envia nada**; `protocolar` cria o requerimento **somente** com o código de confirmação de uma preparação revisada, da mesma versão dos dados e dos anexos. Usa a mesma sessão do `gerid-adapter` e o mesmo motor do salário-maternidade (`gerid_adapter/requerimentos/`): cada serviço é uma definição consumida por ele.
 
 | `servico` | Serviço no GERID | id |
 |---|---|---|
@@ -84,7 +84,7 @@ Em 18/12/2026, com a conta conveniada OAB, sem criar nenhum requerimento:
 - **BPC deficiente** e **auxílio-acidente**: `preparado` em Patos de Minas (agência 1871), com um CPF de teste autorizado.
 - **BPC idoso**: `preparado` (agência e órgão pagador) com o CPF de um titular de pedido anterior, com 65 anos ou mais. A lista de órgãos pagadores devolvida pela agência inclui postos de outras cidades.
 - Os documentos foram PDFs de teste: a validação confere presença e formato, não o conteúdo.
-- `protocolar`/`reconciliar`: testados só com o portal simulado (`tests/test_requerimento.py`).
+- `protocolar`/`reconciliar`: testados só com o portal simulado (`tests/test_requerimento.py`, `tests/test_motor_requerimentos.py` e a caracterização HTTP em `tests/test_caracterizacao_requerimentos.py`).
 
 ## Antes do primeiro protocolo real
 
@@ -92,3 +92,34 @@ Em 18/12/2026, com a conta conveniada OAB, sem criar nenhum requerimento:
 - O GERID devolve o nome do requerente mascarado (`GA***** ...`). O salário-maternidade envia o nome assim no protocolo; confirme no primeiro caso.
 - Menor com representante legal: o representante vai pelos campos do formulário (`DCREPL`, `TIPREP`, `CPFRL`); confirme na tarefa criada que ele aparece.
 - O mapeamento completo das perguntas e documentos de cada serviço está em `mapeamento-gerid-bpc-auxilio-acidente.md`.
+
+## Estrutura do código
+
+| Módulo | Papel |
+|---|---|
+| `requerimentos/portal.py` | Cliente das rotas de cadastro (`PortalCadastro`), `ErroPortal`, `Pendencias` e leitura das respostas |
+| `requerimentos/anexos.py` | Anexos locais, catálogo de anexos do serviço e manifesto |
+| `requerimentos/registro.py` | `Registro` sqlite (`<sessão>/requerimentos/` e `<sessão>/salario-maternidade/`, mesmo esquema) |
+| `requerimentos/campos.py` | Seleção genérica dos campos pela regra de exibição |
+| `requerimentos/motor.py` | `preparar`, `protocolar`, reconciliação, conferência da tarefa, procurador e comprovante |
+| `requerimentos/cli.py` | Camada comum de `gerid-sm` e `gerid-req` |
+| `requerimentos/servicos/` | Uma definição por serviço: `TSMU`, `TBSBAPD`, `TBAI`, `TAA` |
+
+`sm_cli.py`, `req_cli.py`, `salario_maternidade.py` e `requerimento.py` continuam importáveis, mas só delegam ao motor.
+
+## Como adicionar um serviço
+
+1. Mapeie o formulário no portal (perguntas, documentos, órgão pagador) sem enviar nada.
+2. Crie a definição em `requerimentos/servicos/`. Se o formulário segue a regra genérica de exibição, basta uma instância: `ServicoFormulario("SIGLA", id_servico, "Nome do serviço")`, e a sigla entra em `SIGLAS` e no `Literal` de `servico` em `servicos/formulario.py`. Se tiver regras próprias, crie uma subclasse de `Servico` (`servicos/base.py`) como a do salário-maternidade.
+3. O que a definição informa ao motor:
+   - `sigla`, `id_servico` e `modelo` (o modelo pydantic do arquivo do caso);
+   - `pendencias_entrada(caso)`: o que falta no arquivo, antes de tocar no portal;
+   - `campos(definicoes, respostas)`: campos adicionais do envio e o resumo das respostas;
+   - `dados_registro(caso)`: corpo das rotas de campos e de validação do requerente (a recuperação deriva dele);
+   - `requerente(...)` e `existente(recuperado)`, se o envio ou o pedido já existente tiverem dados próprios;
+   - `orgao_pagador`: `CONFORME_SERVICO` (só quando o controle do serviço pede) ou `OBRIGATORIO`;
+   - `revisao(...)`: o que a pessoa revisa antes de aprovar (entra no código de confirmação).
+4. Registre a definição em `SERVICOS` (`servicos/__init__.py`) e acrescente o serviço à caracterização (`tests/test_caracterizacao_requerimentos.py`), gravando as fixtures com `CARACTERIZACAO_GRAVAR=1`.
+5. O procurador é sempre conferido na tarefa depois do protocolo e só incluído se faltar; o motor não precisa de nada novo para isso.
+
+Não mude `motor.digest`, `Registro` nem o corpo de serviços já mapeados sem migração: preparos revisados e registros gravados dependem deles.
