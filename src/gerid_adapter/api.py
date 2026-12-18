@@ -19,6 +19,7 @@ from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo
 
 from gerid_adapter.http import TlsHttp, impersonated_post_json
+from gerid_adapter.paths import state_dir
 
 PORTAL = "https://atendimento.inss.gov.br"
 REFERER = PORTAL + "/"
@@ -29,9 +30,16 @@ SAME_ORIGIN = {
     "Sec-Fetch-Mode": "cors",
     "Sec-Fetch-Dest": "empty",
 }
-DEFAULT_TOKEN_PATH = Path(__file__).resolve().parents[2] / ".local" / "ifs_auth.jwt"
-DEFAULT_STATE_PATH = Path(__file__).resolve().parents[2] / ".local" / "portal-session.json"
 DIGITS = re.compile(r"^\d+$")
+
+
+def __getattr__(name):
+    # Compatibilidade: os caminhos padrão seguem a pasta de estado efetiva (ver `paths.state_dir`).
+    if name == "DEFAULT_TOKEN_PATH":
+        return state_dir() / "ifs_auth.jwt"
+    if name == "DEFAULT_STATE_PATH":
+        return state_dir() / "portal-session.json"
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class ApiError(RuntimeError):
@@ -64,7 +72,7 @@ def jwt_claims(token):
 
 
 def load_token(path=None):
-    path = Path(path or DEFAULT_TOKEN_PATH)
+    path = Path(path or state_dir() / "ifs_auth.jwt")
     if not path.is_file():
         raise FileNotFoundError(f"Token do GERID não encontrado em {path}. Rode antes: uv run gerid-poc authorize")
     return path.read_text(encoding="utf-8").strip()

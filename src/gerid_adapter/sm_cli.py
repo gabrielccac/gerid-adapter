@@ -13,7 +13,8 @@ from tempfile import NamedTemporaryFile
 from pydantic import ValidationError
 
 from gerid_adapter.api import load_token
-from gerid_adapter.poc import STATE_DIR, ensure_session
+from gerid_adapter.paths import state_dir
+from gerid_adapter.poc import ensure_session
 from gerid_adapter.salario_maternidade import (
     BASE, CADASTRO, TSMU, Caso, ErroPortal, Pendencias, SalarioMaternidadeApi,
     aviso_ou_erro, candidato, dados_recuperacao, entrada, payload_envio, preparar,
@@ -173,7 +174,7 @@ def executar(args):
     caminho = Path(args.caso).resolve()
     caso = Caso.model_validate_json(caminho.read_text(encoding="utf-8-sig"))
     arquivos, manifest, fingerprint = entrada(caso, caminho.parent)
-    sessao = Path(args.dir).resolve()
+    sessao = state_dir(args.dir).resolve()
     with closing(Registro(sessao / "salario-maternidade")) as registro:
         chave = str(caso.caso_id)
         anterior = registro.ler(chave)
@@ -199,7 +200,7 @@ def executar(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="gerid-sm", description=__doc__)
-    parser.add_argument("--dir", default=str(STATE_DIR), help="Diretório privado da sessão GERID.")
+    parser.add_argument("--dir", help="Diretório privado da sessão GERID (padrão: GERID_STATE_DIR ou .local/).")
     sub = parser.add_subparsers(dest="comando", required=True)
     sub.add_parser("preparar").add_argument("caso", help="Arquivo JSON do caso.")
     for comando in ("protocolar", "reconciliar"):

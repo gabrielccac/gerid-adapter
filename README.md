@@ -44,7 +44,9 @@ uv run --locked gerid-poc api --notifications --browser cdp-headed
 ```
 
 `cdp-headed` cria um perfil temporário vazio. O backend `cdp` usa o perfil
-existente em `.local/chrome-cdp-profile/`.
+existente em `chrome-cdp-profile/` dentro da pasta de estado. Sem `--browser`,
+a CLI usa `INSS_BROWSER` ou, sem ela, `cloak`; o MCP tem fila própria
+(`cdp-headed` primeiro, `cloak` de reserva).
 
 ## Credenciais de clientes
 
@@ -92,13 +94,16 @@ Os comandos `api` renovam sozinhos antes de chamar (`--no-refresh` desliga).
 `gerid-mcp` expõe 10 ferramentas (`gerid_diagnose`, `gerid_ensure_session`, `gerid_end_session`,
 `gerid_list_notifications`, `gerid_search_tasks`, `gerid_get_task`,
 `gerid_get_process`, `gerid_get_attachment`, `gerid_read_document`,
-`gerid_list_downloads`). Documentos são salvos em `.local/downloads/` (0600)
+`gerid_list_downloads`). Documentos são salvos na pasta de downloads (`GERID_DOWNLOAD_DIR`, 0600)
 e a ferramenta devolve a 1ª janela do **texto extraído do PDF** para o agente
 analisar/resumir; `gerid_read_document` (com `nextOffset`) continua a leitura.
 A sessão renova sozinha. Nas rotas com CAPTCHA, o MCP usa `cdp-headed` por
 padrão. O Chrome fica fora da tela e o MCP reaproveita a instância para emitir
 um token novo a cada tentativa. Na busca de tarefas, o extra opcional de OCR
 resolve o desafio HTTP 428. Para habilitá-lo, use `uv sync --locked --extra captcha-ocr`.
+Se nenhum navegador passar, o erro traz a causa de cada um (ex.: `cdp-headed:
+Google Chrome não encontrado; ... | cloak: POST ... falhou (400): ...`). Chrome
+ausente é tentado uma vez só: o MCP segue direto para o próximo navegador.
 
 - `gerid_get_task` devolve uma visão compacta (decisão com resultado/NB/motivo,
   interessados com idade, agendamentos, comentários em texto, anexos únicos);
@@ -106,14 +111,20 @@ resolve o desafio HTTP 428. Para habilitá-lo, use `uv sync --locked --extra cap
 - `gerid_get_process` reaproveita a cópia de até 1 h de `<protocolo>-processo.pdf`
   (`refresh=true` baixa de novo e substitui); o texto extraído fica em cache em
   `<arquivo>.text.json`, então `gerid_read_document` não reprocessa o PDF.
-- Renovações são serializadas por uma trava (`.local/session.lock`) entre as
+- Renovações são serializadas por uma trava (`session.lock` na pasta de estado) entre as
   ferramentas em paralelo e o CLI: um login A3 por vez.
 - Protocolo/anexo inexistente vira erro claro ("protocolo X não encontrado").
 
 Pré-verificação (`gerid-poc diagnose` ou `gerid_diagnose`): A3 plugado? PIN e
-TOTP no cofre? O `ensure` consulta isso antes de tentar login e aborta com o
-motivo (sem gastar tentativa de PIN); toda falha vira mensagem acionável em
-vez de traceback, e nenhum segredo chega ao agente.
+TOTP no cofre? Chrome do captcha instalado? O `ensure` consulta isso antes de
+tentar login e aborta com o motivo (sem gastar tentativa de PIN); toda falha vira
+mensagem acionável em vez de traceback, e nenhum segredo chega ao agente.
+
+O navegador do captcha aparece sempre (`ok (<caminho>)` ou `ausente (...)`). No
+`gerid_diagnose`, Chrome ausente entra em `problemas`: notificações e busca de
+tarefas dependem dele. No `gerid-poc diagnose`, ele é só reportado e não muda o
+código de saída, que continua respondendo "dá para logar?" (token, PIN, TOTP e
+8443): quem usa apenas rotas sem captcha não depende do Chrome.
 
 ## Encerrar a sessão
 
@@ -167,7 +178,11 @@ Claude Code:
 claude mcp add gerid -- uv run --directory /caminho/para/gerid-adapter gerid-mcp
 ```
 
-Na máquina que roda o MCP, instale o Chrome e rode `uv sync --locked`.
+Na máquina que roda o MCP, instale o Google Chrome e rode `uv sync --locked`.
+O Chrome é procurado em `/Applications` e `~/Applications` (macOS), em Arquivos
+de Programas e `%LOCALAPPDATA%\Google\Chrome\Application` (Windows) e no `PATH`
+(`google-chrome`, `google-chrome-stable`, `chromium`, `chromium-browser`) no Linux;
+em outro lugar, defina `INSS_CHROME_PATH`.
 Para renovar a sessão automaticamente, configure o A3 e os segredos no cofre.
 O Chrome sobe na primeira chamada com CAPTCHA. Em Linux, disponibilize uma
 sessão gráfica ou rode o MCP sob Xvfb. `uv run gerid-poc prepare-browser`
@@ -179,13 +194,14 @@ prepara o CloakBrowser usado como opção de reserva.
 |---|---|
 | `GERID_TUNNEL=127.0.0.1:8444` | Desvia a 8443 (mTLS/login) para um túnel SSH local |
 | `GERID_TUNNEL_443=127.0.0.1:8445` | Desvia a 443 do GERID para o túnel (o TGC exige o mesmo egresso do login) |
-| `GERID_STATE_DIR` | Troca o diretório de sessão (padrão `.local/`) |
+| `GERID_STATE_DIR` | Pasta de estado: cookies/TGC, `oauth-fragment.txt`, tokens, `portal-session.json`, trava e perfil do Chrome (padrão `.local/` do repositório). Vale para a cascata inteira (login, authorize, session, ensure, logout, watch, API e captcha); o `--dir` da CLI tem precedência |
 | `GERID_DOWNLOAD_DIR` | Pasta dos PDFs baixados (padrão `~/.local/share/jurisync/documents`). As respostas trazem `savedAs` (nome portável): outro sistema lê o arquivo dessa pasta por esse nome |
 | `GERID_PKCS11_MODULE` | Fixa a(s) biblioteca(s) PKCS#11, separadas por `;` (padrão: detecção automática) |
 | `GERID_CERT_CPF` | CPF (11 dígitos) do titular do certificado a usar, quando o token tem mais de um titular |
 | `GERID_CERT_SERIAL` | Série (hex ou decimal) do certificado a usar, quando o token tem mais de um |
 | `GERID_CAPTCHA_BUDGET` | Segundos até o MCP responder com um aviso em vez de estourar o tempo do cliente (padrão 50) |
-| `INSS_BROWSER=cdp-headed` \| `cdp` \| `cloak` | Backend preferido do MCP (padrão `cdp-headed`). No CLI, selecione com `--browser`. |
+| `INSS_BROWSER=cdp-headed` \| `cdp` \| `cloak` | Backend preferido. No MCP, vai na frente da fila (padrão `cdp-headed`, com `cloak` de reserva). Na CLI, é o padrão de `--browser` (sem ela, `cloak`). |
+| `INSS_CHROME_PATH` | Caminho do executável do Chrome, se não estiver num local padrão |
 | `INSS_RECAPTCHA_KEY` | Sobrescreve a site key lida na página real (uso normal: não definir) |
 | `src/gerid_adapter/api.py` | Chamadas read-only à API interna do portal com o token do GERID (tarefa, anexo, processo), por HTTP puro e sem PIN |
 | `src/gerid_adapter/mcp_server.py` | Servidor MCP: 10 ferramentas sobre `session`+`api`+`docs`, com renovação e captcha automáticos |
@@ -194,7 +210,7 @@ prepara o CloakBrowser usado como opção de reserva.
 | `src/gerid_adapter/http.py` | Transporte HTTP/1.1 do tlslite-ng, usado pelo `api.py` |
 | `src/gerid_adapter/pages.py` | **Incompleto**: parte da consolidação interrompida; ninguém usa |
 | `tests/` | Chave do token com um token falso, handshake mTLS local, vetores do RFC 6238 e as chamadas do `api.py` |
-| `.local/` | Páginas, cookies e tokens capturados durante os testes. Fora do git, permissão 700 |
+| `.local/` | Pasta de estado padrão (páginas, cookies e tokens). Fora do git, permissão 700; `GERID_STATE_DIR` troca |
 
 ## Desenvolvimento
 

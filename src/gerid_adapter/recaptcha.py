@@ -1,24 +1,31 @@
 """Oráculo de `tokenReCAPTCHA`: minta o token dentro da página autenticada.
 
-O mint roda na página autenticada do portal. O backend ``cdp-headed`` usa
-o Chrome do sistema com a janela fora da tela e mantém a instância aberta.
+O mint roda na página autenticada do portal. Backends:
+
+- ``cdp-headed``: o Google Chrome do sistema com a janela fora da tela,
+  instância mantida aberta entre mints. É o padrão do MCP (com ``cloak`` como
+  última reserva; ver ``mcp_server._attempts``). Exige o Chrome instalado.
+- ``cloak``: o Chromium do cloakbrowser (baixado no primeiro uso). É o padrão
+  da CLI ``gerid-poc api`` quando nem ``--browser`` nem ``INSS_BROWSER`` dizem outro.
+- ``cdp``: o Chrome do sistema com uma cópia do perfil aquecido.
 
 Uso típico (um token por chamada, válido por ~2 min)::
 
-    state = json.loads(Path(".local/portal-session.json").read_text(encoding="utf-8"))
+    state = read_state(state_dir() / "portal-session.json")
     token = mint(state, backend_name="cdp-headed")
     api.notifications(token)
-
-Os backends ``cloak`` e ``cdp`` continuam disponíveis.
 """
 
 import os
+import shutil
 import subprocess
 import sys
 import threading
 import time
 import urllib.request
 from pathlib import Path
+
+from gerid_adapter.paths import state_dir
 
 PORTAL = "https://atendimento.inss.gov.br"
 TASKS_URL = PORTAL + "/tarefas"
@@ -45,7 +52,28 @@ def prepare_cloak():
 
     with _CLOAK_BINARY_LOCK:
         return ensure_binary()
-DEFAULT_CDP_PROFILE = Path(__file__).resolve().parents[2] / ".local" / "chrome-cdp-profile"
+
+
+CHROME_HELP = "instale o Google Chrome ou defina INSS_CHROME_PATH com o caminho do executável"
+
+
+class BrowserUnavailable(RuntimeError):
+    """Falha determinística de ambiente: repetir o mesmo backend não adianta."""
+
+
+class ChromeNotFound(BrowserUnavailable):
+    """O Google Chrome (backends cdp e cdp-headed) não está instalado nem configurado."""
+
+
+def __getattr__(name):
+    # Compatibilidade: o perfil aquecido mora na pasta de estado efetiva (ver `paths.state_dir`).
+    if name == "DEFAULT_CDP_PROFILE":
+        return default_cdp_profile()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def default_cdp_profile():
+    return state_dir() / "chrome-cdp-profile"
 
 
 def site_key():
@@ -53,31 +81,57 @@ def site_key():
 
 
 def backend():
-    """Backend de mint: flag --browser, env INSS_BROWSER ou o padrão cloak."""
-    return os.environ.get("INSS_BROWSER", "cloak")
+    """Backend de mint quando o chamador não escolhe: env INSS_BROWSER ou cloak.
+
+    É o padrão de ``mint()`` e da CLI (``gerid-poc api --browser`` sem valor). O MCP
+    não usa isto: tem fila própria, cdp-headed primeiro e cloak de reserva
+    (ver ``mcp_server._attempts``).
+    """
+    return os.environ.get("INSS_BROWSER") or "cloak"
+
+
+def _chrome_candidates():
+    """Onde o Chrome costuma estar em cada sistema (sem os configurados)."""
+    if sys.platform == "darwin":
+        bundle = "Google Chrome.app/Contents/MacOS/Google Chrome"
+        return ["/Applications/" + bundle, str(Path.home() / "Applications" / bundle)]
+    if sys.platform == "win32":
+        tail = r"Google\Chrome\Application\chrome.exe"
+        roots = [os.environ.get("PROGRAMFILES"), os.environ.get("PROGRAMFILES(X86)"),
+                 os.environ.get("LOCALAPPDATA"), r"C:\Program Files", r"C:\Program Files (x86)"]
+        return [str(Path(root) / tail) for root in roots if root]
+    found = [shutil.which(name) for name in
+             ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")]
+    return ["/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium",
+            "/usr/bin/chromium-browser", *found]
 
 
 def chrome_executable(configured=None):
-    """Chrome do usuário (para o backend cdp)."""
-    candidates = [configured, os.environ.get("INSS_CHROME_PATH")]
-    if sys.platform == "darwin":
-        candidates.append("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
-    elif sys.platform == "win32":
-        candidates += [
-            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-        ]
-    else:
-        candidates += ["/usr/bin/google-chrome", "/usr/bin/chromium"]
-    for candidate in candidates:
-        if candidate and Path(candidate).exists():
+    """Chrome do usuário (backends cdp e cdp-headed); `ChromeNotFound` diz como resolver."""
+    explicit = [configured, os.environ.get("INSS_CHROME_PATH")]
+    for candidate in [*explicit, *_chrome_candidates()]:
+        if candidate and Path(candidate).is_file():
             return candidate
-    raise RuntimeError("Google Chrome não encontrado; defina INSS_CHROME_PATH.")
+    if any(explicit):
+        raise ChromeNotFound(
+            "Google Chrome não encontrado: o caminho configurado (INSS_CHROME_PATH) não existe "
+            "e não há Chrome no local padrão; corrija o caminho ou instale o Google Chrome"
+        )
+    raise ChromeNotFound(f"Google Chrome não encontrado; {CHROME_HELP}")
+
+
+def chrome_state():
+    """Estado do navegador do captcha para o diagnóstico: "ok (<caminho>)" ou "ausente (...)"."""
+    try:
+        return f"ok ({chrome_executable()})"
+    except ChromeNotFound as error:
+        return (f"ausente ({error}). As consultas com captcha (notificações e busca de tarefas) "
+                "dependem dele; as demais funcionam sem")
 
 
 def chrome_cmd(chrome_path=None, port=DEFAULT_CDP_PORT, profile_dir=None, headless=False):
     """Linha de comando do Chrome CDP com perfil persistente (só o do usuário)."""
-    profile = Path(profile_dir or DEFAULT_CDP_PROFILE)
+    profile = Path(profile_dir or default_cdp_profile())
     profile.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(profile, 0o700)  # o perfil guarda cookies/tokens: só o dono lê
     cmd = [
@@ -216,7 +270,7 @@ def _stage_profile(profile_dir):
     import shutil
     import tempfile
 
-    src = Path(profile_dir or DEFAULT_CDP_PROFILE)
+    src = Path(profile_dir or default_cdp_profile())
     if not src.is_dir():
         raise RuntimeError(f"Perfil aquecido não encontrado em {src}. Rode uma vez headed para aquecer.")
     dest = Path(tempfile.mkdtemp(prefix="gerid-mint-"))
@@ -244,7 +298,8 @@ def mint_cdp(state, action=None, timeout_ms=60_000, chrome=None, port=None,
 
     from playwright.sync_api import sync_playwright
 
-    staged = _stage_fresh() if fresh else _stage_profile(profile_dir or DEFAULT_CDP_PROFILE)
+    chrome = chrome_executable(chrome)  # antes de copiar o perfil: sem Chrome, nada a limpar
+    staged = _stage_fresh() if fresh else _stage_profile(profile_dir or default_cdp_profile())
     port = port or _free_port()
     process = subprocess.Popen(
         chrome_cmd(chrome, port, staged, headless),
@@ -305,6 +360,7 @@ def _persistent_port(chrome=None):
                 pass
             if _PERSISTENT["profile"]:
                 shutil.rmtree(_PERSISTENT["profile"], ignore_errors=True)
+        chrome = chrome_executable(chrome)  # sem Chrome: falha antes de criar o perfil temporário
         profile = _stage_fresh()
         port = _free_port()
         process = subprocess.Popen(
@@ -376,6 +432,8 @@ def mint(state, action=PORTAL_ACTION, timeout_ms=60_000, backend_name=None, head
         # A nota varia por token; o chamador tenta mais de uma vez.
         try:
             return mint_cdp_persistent(state, action, timeout_ms)
+        except BrowserUnavailable:
+            raise  # ambiente: a mensagem já diz como resolver, e o chamador não repete
         except Exception as error:
             raise RuntimeError(f"Mint do captcha falhou ({type(error).__name__}): {error}") from None
     if which not in ("cdp", "cloak"):
@@ -384,5 +442,7 @@ def mint(state, action=PORTAL_ACTION, timeout_ms=60_000, backend_name=None, head
         if which == "cdp":
             return mint_cdp(state, action, timeout_ms, headless=headless)
         return mint_cloak(state, action, timeout_ms)
+    except BrowserUnavailable:
+        raise
     except Exception as error:
         raise RuntimeError(f"Mint do captcha falhou ({type(error).__name__}): {error}") from None

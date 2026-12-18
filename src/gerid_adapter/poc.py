@@ -28,8 +28,10 @@ from cryptography.hazmat.primitives.serialization import Encoding
 from cryptography.x509.verification import PolicyBuilder, Store
 from tlslite import HandshakeSettings, TLSConnection, X509, X509CertChain
 
+from gerid_adapter import paths
 from gerid_adapter import pin as pin_store
 from gerid_adapter import totp
+from gerid_adapter.paths import state_dir
 from gerid_adapter.tlskey import Pkcs11RSAKey
 from gerid_adapter.token import PinError, Token
 
@@ -156,7 +158,14 @@ def describe_response(status, headers, body):
     print(f"  corpo: {len(body)} bytes")
 
 
-STATE_DIR = Path(__file__).resolve().parents[2] / ".local"  # fora do git; só o seu usuário lê
+def __getattr__(name):
+    # Compatibilidade: ``STATE_DIR`` segue a pasta de estado efetiva (ver `paths.state_dir`);
+    # o código daqui usa ``state_dir()`` ou a pasta recebida por parâmetro, nunca uma cópia.
+    if name == "STATE_DIR":
+        return state_dir()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 KEYWORDS = re.compile(r"(c[óo]digo|autenticador|totp|2fa|dois fatores|verifica[çc][ãa]o|segundo fator|token|otp)", re.I)
 
 
@@ -208,17 +217,18 @@ def cookie_pairs(headers):
     }
 
 
-def save_state(name, status, headers, body):
-    """Guarda o HTML e os cookies em .local/ (permissão 700) para os próximos passos do fluxo."""
-    STATE_DIR.mkdir(mode=0o700, exist_ok=True)
-    os.chmod(STATE_DIR, 0o700)
-    (STATE_DIR / f"{name}.html").write_bytes(body)
-    cookies_file = STATE_DIR / "cookies.json"
+def save_state(name, status, headers, body, directory=None):
+    """Guarda o HTML e os cookies na pasta de estado (permissão 700) para os próximos passos do fluxo."""
+    folder = state_dir(directory)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(folder, 0o700)
+    (folder / f"{name}.html").write_bytes(body)
+    cookies_file = folder / "cookies.json"
     cookies = json.loads(cookies_file.read_text(encoding="utf-8")) if cookies_file.exists() else {}
     cookies.update(cookie_pairs(headers))
     cookies_file.write_text(json.dumps(cookies), encoding="utf-8")
     os.chmod(cookies_file, 0o600)
-    (STATE_DIR / f"{name}.headers.txt").write_text(status + "\n" + "\n".join(
+    (folder / f"{name}.headers.txt").write_text(status + "\n" + "\n".join(
         h if not h.lower().startswith("set-cookie") else h.split("=", 1)[0] + "=<oculto>" for h in headers
     ), encoding="utf-8")
 
@@ -421,8 +431,9 @@ def cmd_login(args):
         status, headers, body = http_get(connection, args.path)
         describe_response(status, headers, body)
         describe_page(body)
-        save_state("pos-login", status, headers, body)
-        print(f"  página e cookies salvos em {STATE_DIR} (fora do git)")
+        folder = state_dir(getattr(args, "dir", None))
+        save_state("pos-login", status, headers, body, folder)
+        print(f"  página e cookies salvos em {folder} (fora do git)")
         connection.close()
         print("\nOK: handshake mTLS com a chave do token concluído sem digitar o PIN.")
     except PinError as error:
@@ -462,7 +473,8 @@ def cmd_authorize(args):
     """Passo OAuth (implicit) do portal do INSS reaproveitando o TGC salvo: sem login no token."""
     from urllib.parse import urlencode
 
-    cookies_file = STATE_DIR / "cookies.json"
+    folder = state_dir(getattr(args, "dir", None))
+    cookies_file = folder / "cookies.json"
     cookies = json.loads(cookies_file.read_text(encoding="utf-8")) if cookies_file.exists() else {}
     if "TGC" not in cookies:
         print("Sem TGC salvo; rode antes: uv run gerid-poc login")
@@ -497,7 +509,7 @@ def cmd_authorize(args):
                 print(f"  Set-Cookie: {value.strip().split('=', 1)[0]}=<oculto>")
         if body and b"<html" in body[:2000].lower():
             describe_page(body)
-        save_state(f"authorize-{hop}", status, headers, body)
+        save_state(f"authorize-{hop}", status, headers, body, folder)
         if not location:
             page = parse_page(body)
             totp_form = next((f for f in page.forms if "token" in f.get("values", {})), None)
@@ -533,15 +545,15 @@ def cmd_authorize(args):
                     print(f"  Set-Cookie: {value.strip().split('=', 1)[0]}=<oculto>")
             if body and b"<html" in body[:2000].lower():
                 describe_page(body)
-            save_state(f"authorize-{hop}b", status, headers, body)
+            save_state(f"authorize-{hop}b", status, headers, body, folder)
             if not location:
                 print("  (sem redirecionamento após o código: provavelmente recusado; não vou repetir)")
                 break
         if "#" in location and "access_token" in location.split("#", 1)[1]:
-            fragment = STATE_DIR / "oauth-fragment.txt"
+            fragment = folder / "oauth-fragment.txt"
             fragment.write_text(location.split("#", 1)[1], encoding="utf-8")
             os.chmod(fragment, 0o600)
-            print("  access_token recebido e salvo em .local/oauth-fragment.txt (não exibido)")
+            print("  access_token recebido e salvo em oauth-fragment.txt na pasta de estado (não exibido)")
             break
         url = location
     cookies_file.write_text(json.dumps(cookies), encoding="utf-8")
@@ -553,6 +565,9 @@ def cmd_session(args):
     """Troca do access_token + papel, sem browser: completa a sessão do portal."""
     from gerid_adapter import session as session_mod
 
+    args.dir = str(state_dir(getattr(args, "dir", None)))
+    if not getattr(args, "fragment", None):
+        args.fragment = str(Path(args.dir) / "oauth-fragment.txt")
     fragment = session_mod.read_fragment(args.fragment)
     access_token = fragment.get("access_token", "")
     if not access_token.startswith("AT-"):
@@ -626,7 +641,7 @@ def _try_authorize(state_dir):
     """OAuth + TOTP com o TGC salvo; True se saiu access_token novo."""
     fragment = Path(state_dir) / "oauth-fragment.txt"
     before = fragment.stat().st_mtime if fragment.exists() else 0
-    if cmd_authorize(argparse.Namespace()) != 0:
+    if cmd_authorize(argparse.Namespace(dir=str(state_dir))) != 0:
         return False
     try:
         fresh = fragment.stat().st_mtime > before and "access_token=AT-" in fragment.read_text(encoding="utf-8")
@@ -637,7 +652,7 @@ def _try_authorize(state_dir):
 
 def _try_full_login(state_dir, module):
     """Login no token + authorize + session. True se a cadeia completa passou."""
-    if cmd_login(argparse.Namespace(module=module, path=CAS_PATH)) != 0:
+    if cmd_login(argparse.Namespace(module=module, path=CAS_PATH, dir=str(state_dir))) != 0:
         return False
     return _try_authorize(state_dir)
 
@@ -700,9 +715,9 @@ def ensure_session(args, quiet=False):
     TGC válido → authorize; senão login completo. Precisa do token A3 plugado
     e dos segredos no cofre apenas nos níveis que chegarem até eles.
     """
-    state_dir = Path(getattr(args, "dir", None) or STATE_DIR)
-    with session_lock(state_dir):
-        return _ensure_session_locked(state_dir, getattr(args, "module", None), quiet)
+    folder = state_dir(getattr(args, "dir", None))
+    with session_lock(folder):
+        return _ensure_session_locked(folder, getattr(args, "module", None), quiet)
 
 
 def _ensure_session_locked(state_dir, module, quiet):
@@ -788,7 +803,7 @@ def end_session(state_dir=None):
     """
     from gerid_adapter import api as api_mod
 
-    state_dir = Path(state_dir or STATE_DIR)
+    state_dir = paths.state_dir(state_dir)
     with session_lock(state_dir):
         try:
             cookies = json.loads((state_dir / "cookies.json").read_text(encoding="utf-8"))
@@ -827,6 +842,7 @@ def end_session(state_dir=None):
 
 
 def cmd_logout(args):
+    args.dir = str(state_dir(getattr(args, "dir", None)))
     result = end_session(args.dir)
     server = result["servidor"]
     if server["encerrada"] is True:
@@ -858,21 +874,24 @@ def cmd_watch(args):
         print("8443 continuou sem responder; nada foi tentado no token.")
         return 3
     print("8443 respondeu; rodando a cadeia completa.")
-    with session_lock(STATE_DIR):
-        if cmd_login(argparse.Namespace(module=args.module, path=CAS_PATH)) != 0:
+    folder = state_dir(getattr(args, "dir", None))
+    with session_lock(folder):
+        if cmd_login(argparse.Namespace(module=args.module, path=CAS_PATH, dir=str(folder))) != 0:
             return 1
-        return 0 if _try_authorize(STATE_DIR) else 1
+        return 0 if _try_authorize(folder) else 1
 
 
 def diagnose():
     """Pré-verificação local (sem rede, sem login): A3 plugado? PIN/TOTP no cofre?
 
-    Devolve {"token": ..., "pin": ..., "totp": ...} só com estado, nunca segredos.
+    Devolve {"token": ..., "pin": ..., "totp": ..., "navegador": ...} só com estado, nunca
+    segredos. "navegador" é o Chrome do captcha ("ok (<caminho>)" ou "ausente (...)").
     """
     from gerid_adapter import pin as pin_store
     from gerid_adapter.token import Token
 
-    result = {"token": "ausente", "pin": "desconhecido", "totp": "desconhecido"}
+    result = {"token": "ausente", "pin": "desconhecido", "totp": "desconhecido",
+              "navegador": _browser_state()}
     try:
         token = Token(None)
     except Exception as error:
@@ -902,6 +921,16 @@ def diagnose():
     return result
 
 
+def _browser_state():
+    """Chrome do captcha (cdp-headed, padrão do MCP): só olha o disco, não abre nada."""
+    from gerid_adapter import recaptcha
+
+    try:
+        return recaptcha.chrome_state()
+    except Exception as error:  # diagnóstico nunca derruba: reporta e segue
+        return f"desconhecido ({type(error).__name__})"
+
+
 def _totp_state(pin_store):
     try:
         pin_store.get_totp_secret()
@@ -929,6 +958,10 @@ def cmd_diagnose(args):
     print(f"Rede 443: {net['tcp_443']}")
     print(f"Rede 8443: {net['tcp_8443']} (login mTLS)")
     print(f"Saída: {net['egress_ip'] or 'desconhecida'} | {net['veredito']}")
+    # O navegador é reportado sempre, mas não muda o código de saída: o "diagnose" responde
+    # "dá para logar?" (token, PIN, TOTP, 8443), e quem só usa rotas sem captcha não depende dele.
+    browser = state.get("navegador") or _browser_state()
+    print(f"Navegador do captcha: {browser}")
     ok = (
         not state["token"].startswith("ausente")
         and state["pin"].startswith("ok")
@@ -942,11 +975,14 @@ def cmd_api(args):
     """Chamadas read-only à API do portal com o token salvo: sem PIN, sem tocar no token A3."""
     from gerid_adapter import api as api_mod
 
+    folder = state_dir(getattr(args, "dir", None))
+    if not getattr(args, "session_state", None):
+        args.session_state = str(folder / "portal-session.json")
     if not args.no_refresh and args.token is None:
-        state = argparse.Namespace(dir=str(STATE_DIR), module=args.module)
+        state = argparse.Namespace(dir=str(folder), module=args.module)
         if ensure_session(state, quiet=True):
             return 1
-    token = api_mod.load_token(args.token)
+    token = api_mod.load_token(args.token or folder / "ifs_auth.jwt")
     remaining = api_mod.seconds_left(token)
     if remaining <= 0:
         print(f"Token expirado há {-remaining}s; rode antes: uv run gerid-poc authorize")
@@ -984,8 +1020,10 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("check").set_defaults(func=cmd_check)
     sub.add_parser("pin-set").set_defaults(func=cmd_pin_set)
+    dir_help = "pasta de estado (padrão: GERID_STATE_DIR ou .local/ do repositório)"
     login = sub.add_parser("login")
     login.add_argument("--path", default=CAS_PATH, help="caminho do GET depois do handshake")
+    login.add_argument("--dir", help=dir_help)
     login.set_defaults(func=cmd_login)
     totp_set = sub.add_parser("totp-set", help="grava o segredo TOTP do GERID no cofre")
     totp_set.add_argument("--from-jurisync-env", action="store_true", help="lê INSS_GERID_TOTP_SECRET do .env do Jurisync")
@@ -1003,24 +1041,27 @@ def main(argv=None):
         func=cmd_prepare_browser
     )
     authorize = sub.add_parser("authorize", help="OAuth do portal do INSS com o TGC salvo (sem PIN)")
+    authorize.add_argument("--dir", help=dir_help)
     authorize.set_defaults(func=cmd_authorize)
     session = sub.add_parser("session", help="troca do access_token + papel e estado p/ o browser (sem PIN)")
-    session.add_argument("--fragment", default=str(STATE_DIR / "oauth-fragment.txt"))
-    session.add_argument("--dir", default=str(STATE_DIR))
+    session.add_argument("--fragment", help="arquivo do fragmento OAuth (padrão: oauth-fragment.txt da pasta de estado)")
+    session.add_argument("--dir", help=dir_help)
     session.set_defaults(func=cmd_session)
     ensure = sub.add_parser("ensure", help="garante sessão válida, renovando sozinho só o que expirou")
-    ensure.add_argument("--dir", default=str(STATE_DIR))
+    ensure.add_argument("--dir", help=dir_help)
     ensure.set_defaults(func=cmd_ensure)
     logout = sub.add_parser("logout", help="encerra a sessão no GERID (CAS) e apaga os tokens locais")
-    logout.add_argument("--dir", default=str(STATE_DIR))
+    logout.add_argument("--dir", help=dir_help)
     logout.set_defaults(func=cmd_logout)
     watch = sub.add_parser("watch", help="espera a 8443 voltar e credencia sozinho")
     watch.add_argument("--timeout", type=int, default=3600, help="tempo máximo de espera em segundos")
     watch.add_argument("--interval", type=int, default=30, help="intervalo entre verificações em segundos")
+    watch.add_argument("--dir", help=dir_help)
     watch.set_defaults(func=cmd_watch)
     sub.add_parser("diagnose", help="pré-verificação: A3 plugado? PIN/TOTP no cofre?").set_defaults(func=cmd_diagnose)
     api = sub.add_parser("api", help="chamadas read-only à API do portal com o token salvo (sem PIN)")
-    api.add_argument("--token", help="arquivo do token (padrão .local/ifs_auth.jwt)")
+    api.add_argument("--dir", help=dir_help)
+    api.add_argument("--token", help="arquivo do token (padrão: ifs_auth.jwt da pasta de estado)")
     api.add_argument("--module", help="biblioteca PKCS#11 (só usada se a sessão precisar de login)")
     api.add_argument("--no-refresh", action="store_true", help="não renovar a sessão sozinho")
     api.add_argument("--task", metavar="PROTOCOLO", help="detalhes de uma tarefa")
@@ -1031,9 +1072,11 @@ def main(argv=None):
     api.add_argument("--search", action="store_true", help="busca de tarefas (exige captcha: minta em headless)")
     api.add_argument("--page", type=int, default=1, help="página da busca")
     api.add_argument("--page-size", type=int, default=20, help="itens por página (1-100)")
-    api.add_argument("--session-state", default=str(STATE_DIR / "portal-session.json"))
-    api.add_argument("--browser", default="cloak", choices=("cloak", "cdp", "cdp-headed"),
-                     help="mint do captcha: cloak, cdp (perfil existente) ou cdp-headed (janela fora da tela)")
+    api.add_argument("--session-state", help="estado do portal (padrão: portal-session.json da pasta de estado)")
+    api.add_argument("--browser", choices=("cloak", "cdp", "cdp-headed"),
+                     help="mint do captcha: cloak, cdp (perfil existente) ou cdp-headed (Chrome com a janela "
+                          "fora da tela). Padrão da CLI: INSS_BROWSER ou cloak. O MCP usa cdp-headed "
+                          "primeiro e cloak de reserva")
     api.add_argument("--headless", action="store_true",
                      help="cdp em headless (sem janela; exige o perfil já aquecido)")
     api.set_defaults(func=cmd_api)

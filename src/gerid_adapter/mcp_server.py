@@ -8,8 +8,10 @@ Uso (Claude Desktop / Code), via `uv`::
 
     uv run --directory /caminho/gerid-adapter gerid-mcp
 
-A sessão é renovada sozinha quando preciso (ver `gerid-poc ensure`); as rotas
-com captcha mintam um token por chamada em browser headless (ver `recaptcha`).
+A sessão é renovada sozinha quando preciso (ver `gerid-poc ensure`) e fica na
+pasta de estado (`GERID_STATE_DIR`, padrão `.local/` do repositório; ver `paths`).
+As rotas com captcha mintam um token por chamada: Chrome do sistema com a janela
+fora da tela (cdp-headed) e o cloak de reserva (ver `recaptcha`).
 """
 
 import argparse
@@ -35,11 +37,12 @@ from pydantic import Field
 from gerid_adapter import docs
 from gerid_adapter import recaptcha as recaptcha_mod
 from gerid_adapter.api import ApiError, CaptchaChallenge, PortalApi, seconds_left
-from gerid_adapter.poc import STATE_DIR, ensure_session
+from gerid_adapter.paths import state_dir
+from gerid_adapter.poc import ensure_session
 from gerid_adapter.session import js_now, read_state
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True)
-# Não muda nada no INSS, mas pode usar o token A3/PIN e gravar a sessão em .local/.
+# Não muda nada no INSS, mas pode usar o token A3/PIN e gravar a sessão na pasta de estado.
 SESSION = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True)
 LOCAL_WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True)
 Digits = Annotated[str, Field(pattern=r"^\d+$")]
@@ -66,13 +69,14 @@ def sanitize(value):
 
 
 def _state_dir():
-    return Path(os.environ.get("GERID_STATE_DIR") or STATE_DIR)
+    """Pasta de estado da cascata inteira (GERID_STATE_DIR ou o padrão; ver `paths.state_dir`)."""
+    return state_dir()
 
 
 def _load_token():
     from gerid_adapter.api import load_token
 
-    return load_token()
+    return load_token(_state_dir() / "ifs_auth.jwt")
 
 
 def _portal():
@@ -132,9 +136,15 @@ def do_diagnose():
     ]
     if net["tcp_8443"].startswith("falhou"):
         problems.append({"item": "rede", "estado": net["veredito"]})
-    return {"problemas": problems, "token": state["token"], "pin": state["pin"],
-            "totp": state["totp"], "rede_443": net["tcp_443"], "rede_8443": net["tcp_8443"],
-            "egress_ip": net["egress_ip"], "veredito_rede": net["veredito"]}
+    browser = state.get("navegador")
+    if browser and browser.startswith("ausente"):
+        problems.append({"item": "navegador do captcha", "estado": browser})
+    result = {"problemas": problems, "token": state["token"], "pin": state["pin"],
+              "totp": state["totp"], "rede_443": net["tcp_443"], "rede_8443": net["tcp_8443"],
+              "egress_ip": net["egress_ip"], "veredito_rede": net["veredito"]}
+    if browser:
+        result["navegador"] = browser
+    return result
 
 
 def _attempts():
@@ -152,21 +162,42 @@ def _with_fresh_captcha(factory, state_dir):
 
     O 428 é o portal exigindo captcha de imagem quando a nota do token ficou baixa:
     mesmo diagnóstico do 400, e um token melhor (fallback headed) dispensa a imagem.
+    Falha de ambiente (ex.: Chrome não instalado) não se repete: o navegador sai da fila.
+    Se nada passar, o erro final traz a última causa de cada navegador tentado.
     """
+    causes = {}  # navegador -> último erro (ordem da primeira tentativa)
+    unavailable = set()
     last = None
     for backend in _attempts():
+        if backend in unavailable:
+            continue
         try:
             token = _mint(state_dir, backend=backend)
+        except recaptcha_mod.BrowserUnavailable as error:  # ambiente: não adianta repetir
+            unavailable.add(backend)
+            causes[backend] = last = error
+            continue
         except RuntimeError as error:  # mint falhou neste navegador: tenta o próximo
-            last = error
+            causes[backend] = last = error
             continue
         try:
             return factory(token)
         except ApiError as error:
-            last = error
             if getattr(error, "status", None) not in (400, 428):
                 raise
-    raise last
+            causes[backend] = last = error
+    raise _captcha_failure(causes, last)
+
+
+def _captcha_failure(causes, last):
+    """Um erro com a causa de cada navegador distinto (sem repetir), no tipo e status do último."""
+    if last is None:
+        return RuntimeError("nenhum navegador do captcha configurado")
+    message = " | ".join(f"{backend}: {error}" for backend, error in causes.items())
+    error = (ApiError if isinstance(last, ApiError) else RuntimeError)(message)
+    error.status = getattr(last, "status", None)
+    error.__cause__ = last
+    return error
 
 
 def do_notifications(first=0, calls=None):
@@ -528,7 +559,7 @@ async def diagnose_tool() -> dict[str, Any]:
     description=(
         "Garante sessão GERID válida e diz por quantos minutos vale. Se expirou, renova sozinho: "
         "troca de token, TOTP ou, em último caso, login com o token A3 (PIN do cofre; exige a porta 8443 "
-        "acessível). Grava a sessão em .local/. Não altera nada no INSS. As outras ferramentas já chamam isto."
+        "acessível). Grava a sessão na pasta de estado local. Não altera nada no INSS. As outras ferramentas já chamam isto."
     ),
     annotations=SESSION,
 )

@@ -20,14 +20,21 @@ from zoneinfo import ZoneInfo
 
 from gerid_adapter.api import PORTAL, ApiError, jwt_claims
 from gerid_adapter.http import TlsHttp
+from gerid_adapter.paths import state_dir
 
 OAUTH_PATH = "/apis/gestaoApi/gerid/oauth"
 BASE_URL = PORTAL + "/apis/"
 USER_AGENT = "gerid-adapter-poc"
-DEFAULT_DIR = Path(__file__).resolve().parents[2] / ".local"
 SAO_PAULO = ZoneInfo("America/Sao_Paulo")
 WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+
+def __getattr__(name):
+    # Compatibilidade: ``DEFAULT_DIR`` segue a pasta de estado efetiva (nunca congelada no import).
+    if name == "DEFAULT_DIR":
+        return state_dir()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _jwt_body(text):
