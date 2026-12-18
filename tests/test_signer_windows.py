@@ -12,6 +12,7 @@ Duas partes:
 import hashlib
 import subprocess
 import sys
+import warnings
 
 import pytest
 from cryptography.hazmat.primitives import hashes
@@ -212,16 +213,23 @@ def _powershell(script):
     )
 
 
+def _skip(reason):
+    # O CI roda `pytest -q` sem -rs: o aviso faz o motivo aparecer no resumo mesmo assim.
+    warnings.warn(f"Testes reais do assinador Windows pulados: {reason}", stacklevel=2)
+    pytest.skip(reason)
+
+
 @pytest.fixture(scope="module")
 def store_cert():
     """(thumbprint, série) de um certificado com chave RSA de software em CurrentUser\\My; removido no fim."""
     try:
         made = _powershell(POWERSHELL_CREATE)
     except (OSError, subprocess.TimeoutExpired) as error:
-        pytest.skip(f"PowerShell indisponível para criar o certificado de teste: {error}")
+        _skip(f"PowerShell indisponível para criar o certificado de teste: {error}")
     lines = made.stdout.split()
-    if made.returncode != 0 or len(lines) < 2:
-        pytest.skip(f"Não deu para criar o certificado de teste em CurrentUser\\My: {made.stderr.strip()[:300]}")
+    if made.returncode != 0 or len(lines) < 2:  # stdout também, para diagnóstico
+        made.stderr = (made.stderr or "") + " | stdout: " + (made.stdout or "")
+        _skip(f"Não deu para criar o certificado de teste em CurrentUser\\My: {made.stderr.strip()[:300]}")
     thumb, serial = lines[-2], lines[-1]
     try:
         yield thumb, serial
