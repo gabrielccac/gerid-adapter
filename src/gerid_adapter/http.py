@@ -4,14 +4,10 @@ O GERID só negocia TLS 1.2 com troca de chave RSA, que o módulo ssl do Python 
 por padrão; por isso o tlslite também é usado nas conexões sem certificado.
 """
 
-import http.client
 import json
 import socket
 import warnings
-
-import certifi
 from dataclasses import dataclass, field
-from datetime import datetime
 from functools import lru_cache
 from urllib.parse import urlencode, urljoin, urlsplit
 
@@ -20,6 +16,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives.serialization import Encoding
 from cryptography.x509.verification import PolicyBuilder, Store
 from tlslite import HandshakeSettings, TLSConnection, X509, X509CertChain
+from tlslite.errors import TLSAbruptCloseError, TLSError
 
 USER_AGENT = "gerid-adapter"
 MAX_BODY = 50_000_000  # relatórios consolidados passam de 2 MB em Base64
@@ -81,34 +78,177 @@ def _roots():
 def verify_server(connection, host):
     """Valida cadeia e nome do servidor antes de enviar qualquer dado."""
     chain = [x509.load_der_x509_certificate(bytes(c.bytes)) for c in connection.session.serverCertChain.x509List]
-    PolicyBuilder().store(_roots()).time(datetime.now()).build_server_verifier(x509.DNSName(host)).verify(
-        chain[0], chain[1:]
-    )
+    # Sem .time(...), o verificador usa o instante atual em UTC.
+    PolicyBuilder().store(_roots()).build_server_verifier(x509.DNSName(host)).verify(chain[0], chain[1:])
     return chain[0]
 
 
-def parse_response(url, data):
-    head, _, body = data.partition(b"\r\n\r\n")
+class MalformedResponse(RuntimeError):
+    """O servidor respondeu algo que não é uma resposta HTTP/1.1 válida."""
+
+
+class IncompleteResponse(MalformedResponse):
+    """A conexão terminou antes de a resposta chegar inteira."""
+
+
+class ResponseTooLarge(RuntimeError):
+    """A resposta passou de MAX_BODY bytes."""
+
+
+_HEAD_END = b"\r\n\r\n"
+
+
+def _parse_head(head):
+    """Linha de status e cabeçalhos; erro claro se não for HTTP."""
     lines = head.decode("iso-8859-1").split("\r\n")
-    status = int(lines[0].split()[1])
+    parts = lines[0].split(None, 2)
+    if len(parts) < 2 or not parts[0].startswith("HTTP/") or not (parts[1].isdigit() and len(parts[1]) == 3):
+        raise MalformedResponse(f"Resposta sem linha de status HTTP válida: {lines[0][:80]!r}")
     headers = []
     for line in lines[1:]:
         name, _, value = line.partition(":")
         headers.append((name.strip(), value.strip()))
+    return int(parts[1]), headers
+
+
+def _framing(status, headers, method):
+    """Como o corpo é delimitado: ("none", 0), ("chunked", None), ("length", n) ou ("close", None)."""
+    if (method or "").upper() == "HEAD" or 100 <= status < 200 or status in (204, 304):
+        return "none", 0
     if any(k.lower() == "transfer-encoding" and "chunked" in v.lower() for k, v in headers):
-        body = dechunk(body)
-    return Response(url, status, headers, body)
+        return "chunked", None
+    lengths = {part.strip() for k, v in headers if k.lower() == "content-length" for part in v.split(",")}
+    if lengths:
+        if len(lengths) != 1 or not next(iter(lengths)).isdigit():
+            raise MalformedResponse(f"Content-Length inválido na resposta: {sorted(lengths)}")
+        return "length", int(lengths.pop())
+    return "close", None
+
+
+def _scan_chunks(data, pos=0, chunks=None):
+    """Percorre o corpo chunked a partir de `pos`.
+
+    Devolve (fim, pos): `fim` é o índice logo após o chunk final e os trailers,
+    ou None se ainda falta dado; `pos` é onde retomar. Se `chunks` for uma lista,
+    recebe os pedaços de dados.
+    """
+    while True:
+        line_end = data.find(b"\r\n", pos)
+        if line_end < 0:
+            return None, pos
+        size_text = bytes(data[pos:line_end]).split(b";", 1)[0].strip()
+        try:
+            size = int(size_text, 16)
+        except ValueError:
+            raise MalformedResponse(f"Tamanho de chunk inválido: {size_text[:20]!r}") from None
+        if size < 0:
+            raise MalformedResponse(f"Tamanho de chunk inválido: {size_text[:20]!r}")
+        start = line_end + 2
+        if size == 0:
+            if data[start : start + 2] == b"\r\n":
+                return start + 2, pos
+            trailers_end = data.find(_HEAD_END, start)
+            return (None, pos) if trailers_end < 0 else (trailers_end + 4, pos)
+        if len(data) < start + size + 2:
+            return None, pos
+        if data[start + size : start + size + 2] != b"\r\n":
+            raise MalformedResponse("Chunk sem CRLF no fim: corpo chunked corrompido.")
+        if chunks is not None:
+            chunks.append(data[start : start + size])
+        pos = start + size + 2
 
 
 def dechunk(body):
-    out, rest = b"", body
-    while rest:
-        size_line, _, rest = rest.partition(b"\r\n")
-        size = int(size_line.split(b";")[0] or b"0", 16)
-        if size == 0:
+    """Corpo chunked decodificado; IncompleteResponse se faltar o chunk final."""
+    chunks = []
+    end, _ = _scan_chunks(body, 0, chunks)
+    if end is None:
+        received = sum(len(c) for c in chunks)
+        raise IncompleteResponse(
+            f"Resposta chunked incompleta: chegaram {received} bytes de dados sem o chunk final de tamanho zero."
+        )
+    return b"".join(bytes(c) for c in chunks)
+
+
+def parse_response(url, data, method=None):
+    """Monta a Response a partir dos bytes recebidos, conferindo se o corpo veio inteiro."""
+    data = bytes(data)
+    if _HEAD_END not in data:
+        if not data:
+            raise IncompleteResponse("O servidor fechou a conexão sem enviar resposta.")
+        _parse_head(data.split(b"\r\n", 1)[0])  # linha de status inválida tem precedência
+        raise IncompleteResponse(f"Cabeçalho HTTP incompleto: chegaram {len(data)} bytes sem a linha em branco final.")
+    head, _, body = data.partition(_HEAD_END)
+    status, headers = _parse_head(head)
+    kind, length = _framing(status, headers, method)
+    if kind == "none":
+        body = b""
+    elif kind == "chunked":
+        body = dechunk(body)
+    elif kind == "length":
+        if len(body) < length:
+            raise IncompleteResponse(f"Resposta incompleta: chegaram {len(body)} de {length} bytes do corpo.")
+        body = body[:length]
+    return Response(url, status, headers, body)
+
+
+def _is_close(error):
+    """Fechamento da conexão sem close_notify: comum em servidores HTTP e tratado como fim de stream."""
+    return isinstance(error, (TLSAbruptCloseError, ConnectionResetError, ConnectionAbortedError))
+
+
+def read_response(connection, method=None, max_body=None):
+    """Lê uma resposta HTTP/1.1 inteira; para assim que o corpo estiver completo.
+
+    Sem Content-Length nem chunked, lê até o servidor fechar. Erros de leitura
+    viram IncompleteResponse quando a resposta não chegou inteira.
+    """
+    limit = MAX_BODY if max_body is None else max_body
+    data = bytearray()
+    head_len = None  # tamanho do cabeçalho com a linha em branco, quando completo
+    kind = length = None
+    chunk_pos = 0
+    while True:
+        if head_len is not None:
+            if kind == "none":
+                break
+            if kind == "length" and len(data) - head_len >= length:
+                break
+            if kind == "chunked":
+                end, chunk_pos = _scan_chunks(data, chunk_pos)
+                if end is not None:
+                    break
+        try:
+            piece = connection.read()
+        except Exception as error:
+            if head_len is None:
+                if data:
+                    raise IncompleteResponse(
+                        f"Conexão interrompida no meio do cabeçalho HTTP ({type(error).__name__})."
+                    ) from error
+                raise IncompleteResponse(f"Conexão interrompida antes da resposta ({type(error).__name__}).") from error
+            if kind == "close" and _is_close(error):
+                break
+            if kind == "close":
+                raise IncompleteResponse(
+                    f"Leitura interrompida após {len(data) - head_len} bytes do corpo ({type(error).__name__})."
+                ) from error
+            break  # parse_response diz quanto faltou
+        if not piece:
             break
-        out, rest = out + rest[:size], rest[size + 2 :]
-    return out
+        data += piece
+        if head_len is None:
+            index = data.find(_HEAD_END, max(0, len(data) - len(piece) - 3))
+            if index >= 0:
+                head_len = index + 4
+                status, headers = _parse_head(bytes(data[:index]))
+                kind, length = _framing(status, headers, method)
+                chunk_pos = head_len
+                if kind == "length" and length > limit:
+                    raise ResponseTooLarge(f"Resposta de {length} bytes passa do limite de {limit} bytes.")
+        if len(data) - (head_len or 0) > limit:
+            raise ResponseTooLarge(f"Resposta passou do limite de {limit} bytes sem terminar.")
+    return bytes(data)
 
 
 class TlsHttp:
@@ -156,18 +296,15 @@ class TlsHttp:
             )
             verify_server(connection, parts.hostname)
             connection.write(("\r\n".join(lines) + "\r\n\r\n").encode() + body)
-            data = b""
-            while len(data) < MAX_BODY:
-                try:
-                    chunk = connection.read()
-                except Exception:
-                    break
-                if not chunk:
-                    break
-                data += bytes(chunk)
+            data = read_response(connection, method)
         finally:
-            connection.close()
-        return parse_response(url, data)
+            try:
+                connection.close()
+            except (OSError, TLSError):
+                # Lendo só até o fim do corpo, o servidor pode já ter fechado o socket
+                # quando o close_notify sai; a resposta já está completa (ou o erro real já subiu).
+                pass
+        return parse_response(url, data, method)
 
     def get(self, url, cookies=None, referer=None, headers=None):
         return self.request("GET", url, cookies=cookies, referer=referer, headers=headers)
