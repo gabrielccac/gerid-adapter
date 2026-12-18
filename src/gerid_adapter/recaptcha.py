@@ -226,6 +226,9 @@ def _user_data_dir(cmd):
     return next(arg[len(prefix):] for arg in cmd if arg.startswith(prefix))
 
 
+_MAC_OPEN_WAIT = 5  # segundos à espera do `open`; passou disso, segue para a porta CDP
+
+
 def _launch_chrome(cmd, port, headless=False):
     """Sobe o Chrome da linha ``cmd``. Fora do macOS (ou no modo normal), o mesmo ``Popen`` de sempre.
 
@@ -235,11 +238,17 @@ def _launch_chrome(cmd, port, headless=False):
     if _mac_quiet(headless):
         bundle = _app_bundle(cmd[0])
         if bundle is not None:  # binário solto (INSS_CHROME_PATH fora de um .app): como antes
-            subprocess.run(
-                _mac_open_cmd(cmd, bundle, mac_mode()),
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True, timeout=30,
-            )
-            return _ChromeMac(port, _user_data_dir(cmd))
+            open_cmd = _mac_open_cmd(cmd, bundle, mac_mode())
+            opener = subprocess.Popen(open_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                code = opener.wait(timeout=_MAC_OPEN_WAIT)
+            except subprocess.TimeoutExpired:
+                # O `open` às vezes só devolve quando o app termina de subir (medido no CI do
+                # macOS: mais de 30 s). Não o matamos nem esperamos: quem diz se subiu é a porta CDP.
+                code = None
+            if code:
+                raise subprocess.CalledProcessError(code, open_cmd)
+            return _ChromeMac(port, _user_data_dir(cmd), opener if code is None else None)
     return subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
@@ -314,10 +323,20 @@ class _ChromeMac:
     daquele perfil, e só dele.
     """
 
-    def __init__(self, port, user_data_dir):
+    def __init__(self, port, user_data_dir, opener=None):
         self.port = port
         self.user_data_dir = user_data_dir
         self.returncode = None
+        self.opener = opener  # o `open` que ainda não devolveu, se houver
+
+    def _reap_opener(self):
+        opener, self.opener = self.opener, None
+        if opener is not None and opener.poll() is None:
+            try:
+                opener.kill()
+                opener.wait(timeout=2)
+            except Exception:
+                pass
 
     def poll(self):
         if _pids_with_profile(self.user_data_dir):
@@ -333,10 +352,12 @@ class _ChromeMac:
                 pass
 
     def terminate(self):
+        self._reap_opener()
         if not _cdp_browser_close(self.port):
             self._signal(signal.SIGTERM)
 
     def kill(self):
+        self._reap_opener()
         self._signal(getattr(signal, "SIGKILL", signal.SIGTERM))
 
     def wait(self, timeout=None):

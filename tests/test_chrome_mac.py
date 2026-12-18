@@ -35,7 +35,14 @@ def launches(monkeypatch):
         calls.append(("run", list(cmd), kwargs))
         return subprocess.CompletedProcess(cmd, 0)
 
+    class Opener:
+        def wait(self, timeout=None):
+            return 0
+
     def fake_popen(cmd, **kwargs):
+        if cmd[0] == "open":  # o `open` do macOS: devolve na hora com sucesso
+            calls.append(("open", list(cmd), kwargs))
+            return Opener()
         calls.append(("popen", list(cmd), kwargs))
         return "POPEN"
 
@@ -62,7 +69,7 @@ def test_mac_sobe_pelo_open_sem_ativar(monkeypatch, tmp_path, chrome_app, launch
         monkeypatch.setenv("INSS_CHROME_MAC", mode)
     cmd = _cmd(chrome_app, tmp_path)
     handle = recaptcha._launch_chrome(cmd, 9333)
-    assert [kind for kind, _, _ in launches] == ["run"]
+    assert [kind for kind, _, _ in launches] == ["open"]
     _, argv, kwargs = launches[0]
     bundle = str(chrome_app.parents[2])
     assert argv == ["open", *flags, "-a", bundle, "--args", *cmd[1:]]
@@ -289,7 +296,7 @@ def test_persistente_no_mac_sobe_pelo_open_e_limpa_ao_encerrar(monkeypatch, tmp_
     port = recaptcha._persistent_port(str(chrome_app))
     profile = recaptcha._PERSISTENT["profile"]
     assert profile.is_dir() and profile.name.startswith("gerid-mint-fresh-")
-    assert [kind for kind, _, _ in launches] == ["run"]
+    assert [kind for kind, _, _ in launches] == ["open"]
     assert recaptcha._persistent_port(str(chrome_app)) == port  # viva: reusa, não sobe outra
     assert len(launches) == 1
     recaptcha._close_persistent()
@@ -333,11 +340,15 @@ def test_open_falhou_nao_deixa_perfil(monkeypatch, tmp_path, chrome_app):
         created.append(real_stage())
         return created[-1]
 
+    class Failed:
+        def wait(self, timeout=None):
+            return 1
+
     def failing_run(cmd, **kwargs):
-        raise subprocess.CalledProcessError(1, cmd)
+        return Failed()
 
     monkeypatch.setattr(recaptcha, "_stage_fresh", stage)
-    monkeypatch.setattr(recaptcha.subprocess, "run", failing_run)
+    monkeypatch.setattr(recaptcha.subprocess, "Popen", failing_run)
     monkeypatch.setattr(recaptcha, "_PERSISTENT", {"process": None, "port": None, "profile": None, "atexit": True})
     with pytest.raises(subprocess.CalledProcessError):
         recaptcha._persistent_port(str(chrome_app))
@@ -436,3 +447,31 @@ def test_nada_do_modulo_ativa_a_janela():
     source = inspect.getsource(recaptcha)
     for forbidden in ("bring_to_front", "bringToFront", "activateTarget"):
         assert forbidden not in source
+
+
+def test_open_que_nao_devolve_segue_para_a_porta_cdp(monkeypatch, tmp_path, chrome_app):
+    """No CI do macOS o `open` passou de 30 s sem devolver: não é erro; a porta CDP decide."""
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.delenv("INSS_CHROME_MAC", raising=False)
+    events = []
+
+    class Hanging:
+        def wait(self, timeout=None):
+            events.append(("wait", timeout))
+            if timeout == recaptcha._MAC_OPEN_WAIT:
+                raise subprocess.TimeoutExpired("open", timeout)
+            return -9
+
+        def poll(self):
+            return None
+
+        def kill(self):
+            events.append("kill")
+
+    monkeypatch.setattr(recaptcha.subprocess, "Popen", lambda cmd, **kwargs: Hanging())
+    monkeypatch.setattr(recaptcha, "_cdp_browser_close", lambda port: True)
+    handle = recaptcha._launch_chrome(_cmd(chrome_app, tmp_path), 9333)
+    assert isinstance(handle, recaptcha._ChromeMac) and handle.opener is not None
+    assert "kill" not in events  # o `open` pendurado não é morto na subida
+    handle.terminate()
+    assert "kill" in events and handle.opener is None  # só ao encerrar
