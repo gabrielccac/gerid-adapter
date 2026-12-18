@@ -5,7 +5,7 @@ o Chrome do sistema com a janela fora da tela e mantém a instância aberta.
 
 Uso típico (um token por chamada, válido por ~2 min)::
 
-    state = json.loads(Path(".local/portal-session.json").read_text(encoding="utf-8"))
+    state = read_state(state_dir() / "portal-session.json")
     token = mint(state, backend_name="cdp-headed")
     api.notifications(token)
 
@@ -19,6 +19,8 @@ import threading
 import time
 import urllib.request
 from pathlib import Path
+
+from gerid_adapter.paths import state_dir
 
 PORTAL = "https://atendimento.inss.gov.br"
 TASKS_URL = PORTAL + "/tarefas"
@@ -45,7 +47,17 @@ def prepare_cloak():
 
     with _CLOAK_BINARY_LOCK:
         return ensure_binary()
-DEFAULT_CDP_PROFILE = Path(__file__).resolve().parents[2] / ".local" / "chrome-cdp-profile"
+
+
+def __getattr__(name):
+    # Compatibilidade: o perfil aquecido mora na pasta de estado efetiva (ver `paths.state_dir`).
+    if name == "DEFAULT_CDP_PROFILE":
+        return default_cdp_profile()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def default_cdp_profile():
+    return state_dir() / "chrome-cdp-profile"
 
 
 def site_key():
@@ -77,7 +89,7 @@ def chrome_executable(configured=None):
 
 def chrome_cmd(chrome_path=None, port=DEFAULT_CDP_PORT, profile_dir=None, headless=False):
     """Linha de comando do Chrome CDP com perfil persistente (só o do usuário)."""
-    profile = Path(profile_dir or DEFAULT_CDP_PROFILE)
+    profile = Path(profile_dir or default_cdp_profile())
     profile.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(profile, 0o700)  # o perfil guarda cookies/tokens: só o dono lê
     cmd = [
@@ -216,7 +228,7 @@ def _stage_profile(profile_dir):
     import shutil
     import tempfile
 
-    src = Path(profile_dir or DEFAULT_CDP_PROFILE)
+    src = Path(profile_dir or default_cdp_profile())
     if not src.is_dir():
         raise RuntimeError(f"Perfil aquecido não encontrado em {src}. Rode uma vez headed para aquecer.")
     dest = Path(tempfile.mkdtemp(prefix="gerid-mint-"))
@@ -244,7 +256,7 @@ def mint_cdp(state, action=None, timeout_ms=60_000, chrome=None, port=None,
 
     from playwright.sync_api import sync_playwright
 
-    staged = _stage_fresh() if fresh else _stage_profile(profile_dir or DEFAULT_CDP_PROFILE)
+    staged = _stage_fresh() if fresh else _stage_profile(profile_dir or default_cdp_profile())
     port = port or _free_port()
     process = subprocess.Popen(
         chrome_cmd(chrome, port, staged, headless),

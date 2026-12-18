@@ -8,8 +8,10 @@ Uso (Claude Desktop / Code), via `uv`::
 
     uv run --directory /caminho/gerid-adapter gerid-mcp
 
-A sessão é renovada sozinha quando preciso (ver `gerid-poc ensure`); as rotas
-com captcha mintam um token por chamada em browser headless (ver `recaptcha`).
+A sessão é renovada sozinha quando preciso (ver `gerid-poc ensure`) e fica na
+pasta de estado (`GERID_STATE_DIR`, padrão `.local/` do repositório; ver `paths`).
+As rotas com captcha mintam um token por chamada: Chrome do sistema com a janela
+fora da tela (cdp-headed) e o cloak de reserva (ver `recaptcha`).
 """
 
 import argparse
@@ -35,11 +37,12 @@ from pydantic import Field
 from gerid_adapter import docs
 from gerid_adapter import recaptcha as recaptcha_mod
 from gerid_adapter.api import ApiError, CaptchaChallenge, PortalApi, seconds_left
-from gerid_adapter.poc import STATE_DIR, ensure_session
+from gerid_adapter.paths import state_dir
+from gerid_adapter.poc import ensure_session
 from gerid_adapter.session import js_now, read_state
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True)
-# Não muda nada no INSS, mas pode usar o token A3/PIN e gravar a sessão em .local/.
+# Não muda nada no INSS, mas pode usar o token A3/PIN e gravar a sessão na pasta de estado.
 SESSION = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True)
 LOCAL_WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True)
 Digits = Annotated[str, Field(pattern=r"^\d+$")]
@@ -66,13 +69,14 @@ def sanitize(value):
 
 
 def _state_dir():
-    return Path(os.environ.get("GERID_STATE_DIR") or STATE_DIR)
+    """Pasta de estado da cascata inteira (GERID_STATE_DIR ou o padrão; ver `paths.state_dir`)."""
+    return state_dir()
 
 
 def _load_token():
     from gerid_adapter.api import load_token
 
-    return load_token()
+    return load_token(_state_dir() / "ifs_auth.jwt")
 
 
 def _portal():
@@ -528,7 +532,7 @@ async def diagnose_tool() -> dict[str, Any]:
     description=(
         "Garante sessão GERID válida e diz por quantos minutos vale. Se expirou, renova sozinho: "
         "troca de token, TOTP ou, em último caso, login com o token A3 (PIN do cofre; exige a porta 8443 "
-        "acessível). Grava a sessão em .local/. Não altera nada no INSS. As outras ferramentas já chamam isto."
+        "acessível). Grava a sessão na pasta de estado local. Não altera nada no INSS. As outras ferramentas já chamam isto."
     ),
     annotations=SESSION,
 )
