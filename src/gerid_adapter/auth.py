@@ -649,7 +649,7 @@ class Diagnostico:
     def de_dict(cls, values):
         navegador = values.get("navegador")
         return cls(*(Verificacao.de_texto(values[k]) for k in ("token", "pin", "totp")),
-                   Verificacao.de_texto(navegador) if navegador else None, values.get("assinador"))
+                   Verificacao.de_texto(navegador) if navegador else None, values.get("assinador"))  # pyright: ignore[reportCallIssue] (o gerador rende 3 itens)
 
 
 def _browser_state():
