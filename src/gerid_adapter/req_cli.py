@@ -11,11 +11,19 @@ import os
 from gerid_adapter.api import load_token
 from gerid_adapter.paths import state_dir
 from gerid_adapter.poc import ensure_session
-from gerid_adapter.requerimento import Caso, definicao
+from gerid_adapter.requerimento import SERVICOS, Caso, dados_recuperacao, definicao, entrada, preparar
 from gerid_adapter.requerimentos import cli, motor
-from gerid_adapter.salario_maternidade import SalarioMaternidadeApi
+from gerid_adapter.requerimentos.motor import advogado_presente, payload_envio, salvar_comprovante
+from gerid_adapter.requerimentos.registro import Registro
+from gerid_adapter.salario_maternidade import (
+    BASE, CADASTRO, ErroPortal, Pendencias, SalarioMaternidadeApi, aviso_ou_erro, candidato,
+)
 
-__all__ = ["conferir_advogado", "executar", "main", "protocolar", "reconciliar_envio", "tarefa_confere"]
+# Nomes que este módulo sempre expôs (alguns só por importação), mantidos para quem os importa daqui.
+__all__ = ["BASE", "CADASTRO", "SERVICOS", "Caso", "ErroPortal", "Pendencias", "Registro", "SalarioMaternidadeApi",
+           "advogado_presente", "aviso_ou_erro", "candidato", "conferir_advogado", "dados_recuperacao", "entrada",
+           "executar", "main", "payload_envio", "preparar", "protocolar", "reconciliar_envio", "salvar_comprovante",
+           "tarefa_confere"]
 
 COMANDO = cli.Comando(
     prog="gerid-req", descricao=__doc__, pasta_registro="requerimentos", modelo=Caso, definicao=definicao,

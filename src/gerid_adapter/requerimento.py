@@ -10,16 +10,22 @@ e as definições em `gerid_adapter.requerimentos.servicos`.
 """
 
 from gerid_adapter.requerimentos import motor
+from gerid_adapter.requerimentos.anexos import anexos_gerid, arquivos_locais
 from gerid_adapter.requerimentos.campos import chave, normalizar, selecionar_campos, visiveis
+from gerid_adapter.requerimentos.motor import codigo_municipio, digest
+from gerid_adapter.requerimentos.portal import CADASTRO, ErroPortal, Pendencias, aviso_ou_erro, checar_validacao
 from gerid_adapter.requerimentos.servicos import SERVICOS as DEFINICOES
-from gerid_adapter.requerimentos.servicos.base import Anexo, Entrada
+from gerid_adapter.requerimentos.servicos.base import Advogado, Anexo, Entrada
 from gerid_adapter.requerimentos.servicos.formulario import SIGLAS, Caso
 
 # Serviços mapeados (id do GERID). Ver docs/requerimentos.md antes de incluir outro.
 SERVICOS = {sigla: DEFINICOES[sigla].id_servico for sigla in SIGLAS}
 
-__all__ = ["SERVICOS", "Anexo", "Caso", "Entrada", "chave", "dados_recuperacao", "definicao", "entrada",
-           "normalizar", "preparar", "selecionar_campos", "visiveis"]
+# Nomes que este módulo sempre expôs (alguns só por importação), mantidos para quem os importa daqui.
+__all__ = ["CADASTRO", "SERVICOS", "Advogado", "Anexo", "Caso", "Entrada", "ErroPortal", "Pendencias",
+           "anexos_gerid", "arquivos_locais", "aviso_ou_erro", "chave", "checar_validacao", "codigo_municipio",
+           "dados_recuperacao", "definicao", "digest", "entrada", "normalizar", "preparar", "selecionar_campos",
+           "visiveis"]
 
 
 def definicao(caso):

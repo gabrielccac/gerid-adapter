@@ -9,10 +9,15 @@ from gerid_adapter.poc import ensure_session
 from gerid_adapter.requerimentos import cli, motor
 from gerid_adapter.requerimentos.motor import advogado_presente, salvar_comprovante
 from gerid_adapter.requerimentos.registro import Registro
-from gerid_adapter.salario_maternidade import DEFINICAO, Caso, SalarioMaternidadeApi
+from gerid_adapter.salario_maternidade import (
+    BASE, CADASTRO, DEFINICAO, TSMU, Caso, ErroPortal, Pendencias, SalarioMaternidadeApi, aviso_ou_erro,
+    candidato, dados_recuperacao, entrada, payload_envio, preparar,
+)
 
-__all__ = ["Registro", "advogado_presente", "executar", "main", "protocolar", "reconciliar_envio",
-           "salvar_comprovante", "tarefa_confere"]
+# Nomes que este módulo sempre expôs (alguns só por importação), mantidos para quem os importa daqui.
+__all__ = ["BASE", "CADASTRO", "TSMU", "Caso", "ErroPortal", "Pendencias", "Registro", "SalarioMaternidadeApi",
+           "advogado_presente", "aviso_ou_erro", "candidato", "dados_recuperacao", "entrada", "executar", "main",
+           "payload_envio", "preparar", "protocolar", "reconciliar_envio", "salvar_comprovante", "tarefa_confere"]
 
 COMANDO = cli.Comando(prog="gerid-sm", descricao=__doc__, pasta_registro="salario-maternidade",
                       modelo=Caso, definicao=lambda _caso: DEFINICAO)
