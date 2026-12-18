@@ -60,8 +60,19 @@ Na máquina do cliente, com o token plugado, `uv run gerid-poc import victor.ger
 página local (127.0.0.1) e grava PIN (pela série do token, sem login) e TOTP no cofre do sistema. O
 passo a passo para o cliente colar no Claude fica em `customers/<cliente>/INSTALACAO.md`.
 O token é detectado sozinho: o adaptador testa as bibliotecas PKCS#11 conhecidas da plataforma
-(SafeSign, SafeNet, Feitian ePass2003, Watchdata, StarSign) e usa a que enxergar o token plugado.
+(SafeSign, SafeNet, Feitian ePass2003, Watchdata, StarSign e, por último, o OpenSC genérico) e usa a
+que enxergar o token plugado; caminhos absolutos que não existem na máquina nem são carregados.
 Para fixar uma ou mais: `GERID_PKCS11_MODULE=<biblioteca>[;<outra>]` (ou `--module`).
+
+O certificado do titular é escolhido sem login (nenhuma tentativa de PIN), na ordem: não é de AC;
+está na validade; serve para autenticação de cliente (`clientAuth`/`digitalSignature`, quando as
+extensões existem); tem chave no token (só descarta com evidência: chaves visíveis sem o mesmo
+`CKA_ID`); chave RSA. Se sobrar mais de um: `GERID_CERT_CPF` (CPF do titular, pelo otherName
+ICP-Brasil 2.16.76.1.3.1 ou pelo `NOME:CPF` do CN) e/ou `GERID_CERT_SERIAL` (série em hex ou decimal);
+sem preferência, e-CPF antes de e-CNPJ e, do mesmo titular, o de validade mais longa (ex.: o renovado
+ao lado do vencido). Titulares diferentes ou empate de validade viram erro listando CN, validade e
+série de cada um, dizendo qual variável definir. A cadeia sobe pelo emissor (subject, desempatado por
+AKI/SKI e pela assinatura), sem a raiz.
 
 ## Persistência da sessão
 
@@ -171,6 +182,8 @@ prepara o CloakBrowser usado como opção de reserva.
 | `GERID_STATE_DIR` | Troca o diretório de sessão (padrão `.local/`) |
 | `GERID_DOWNLOAD_DIR` | Pasta dos PDFs baixados (padrão `~/.local/share/jurisync/documents`). As respostas trazem `savedAs` (nome portável): outro sistema lê o arquivo dessa pasta por esse nome |
 | `GERID_PKCS11_MODULE` | Fixa a(s) biblioteca(s) PKCS#11, separadas por `;` (padrão: detecção automática) |
+| `GERID_CERT_CPF` | CPF (11 dígitos) do titular do certificado a usar, quando o token tem mais de um titular |
+| `GERID_CERT_SERIAL` | Série (hex ou decimal) do certificado a usar, quando o token tem mais de um |
 | `GERID_CAPTCHA_BUDGET` | Segundos até o MCP responder com um aviso em vez de estourar o tempo do cliente (padrão 50) |
 | `INSS_BROWSER=cdp-headed` \| `cdp` \| `cloak` | Backend preferido do MCP (padrão `cdp-headed`). No CLI, selecione com `--browser`. |
 | `INSS_RECAPTCHA_KEY` | Sobrescreve a site key lida na página real (uso normal: não definir) |
