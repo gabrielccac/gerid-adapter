@@ -17,6 +17,12 @@ DEFAULT_MODULES = {
 }
 
 # Bibliotecas PKCS#11 testadas em ordem quando nada é fixado: usa-se a que enxergar um token plugado.
+# Os fabricantes vêm primeiro (ordem histórica); o OpenSC, genérico, por último como reserva.
+# Fontes dos acréscimos:
+#   OpenSC Windows/macOS: wiki do OpenSC (Windows Quick Start, macOS Quick Start);
+#   OpenSC Debian/Ubuntu: packages.debian.org (lista de arquivos de opensc-pkcs11);
+#   OpenSC Arch: archlinux.org (lista de arquivos de opensc); Fedora/RHEL: spec do opensc (%{_libdir}) e
+#   Red Hat Bugzilla 1673139; SafeNet em /usr/lib64: guia de integração Thales "SAC RHEL PAM".
 CANDIDATE_MODULES = {
     "win32": [
         "aetpkss1.dll",  # SafeSign (G&D / Valid)
@@ -24,9 +30,23 @@ CANDIDATE_MODULES = {
         "eps2003csp11.dll",  # Feitian ePass2003
         "WDPKCS.dll",  # Watchdata
         "ngp11v211.dll",  # GD StarSign
+        r"C:\Program Files\OpenSC Project\OpenSC\pkcs11\opensc-pkcs11.dll",  # OpenSC
     ],
-    "darwin": [DEFAULT_MODULES["darwin"], "/usr/local/lib/libeTPkcs11.dylib", "/usr/local/lib/libcastle.1.0.0.dylib"],
-    "linux": [DEFAULT_MODULES["linux"], "/usr/lib/libeToken.so", "/usr/lib/libcastle.so.1.0.0"],
+    "darwin": [
+        DEFAULT_MODULES["darwin"],
+        "/usr/local/lib/libeTPkcs11.dylib",
+        "/usr/local/lib/libcastle.1.0.0.dylib",
+        "/Library/OpenSC/lib/opensc-pkcs11.so",  # OpenSC
+    ],
+    "linux": [
+        DEFAULT_MODULES["linux"],
+        "/usr/lib/libeToken.so",
+        "/usr/lib/libcastle.so.1.0.0",
+        "/usr/lib64/libeTPkcs11.so",  # SafeNet (RHEL/Fedora)
+        "/usr/lib/x86_64-linux-gnu/opensc-pkcs11.so",  # OpenSC Debian/Ubuntu
+        "/usr/lib64/opensc-pkcs11.so",  # OpenSC Fedora/RHEL
+        "/usr/lib/opensc-pkcs11.so",  # OpenSC Arch
+    ],
 }
 
 # Mantém as bibliotecas carregadas vivas: descarregar uma DLL PKCS#11 no meio do processo pode travar.
@@ -54,8 +74,11 @@ def _load(module):
 
 def detect(module=None):
     """Acha o token plugado testando cada biblioteca. Devolve (módulo, lib, slot). Só lê; não faz login."""
-    found, failures, seen = [], [], set()
+    found, failures, missing, seen = [], [], [], set()
     for mod in configured_modules(module):
+        if os.path.isabs(mod) and not os.path.exists(mod):  # caminho fixo ausente: nem tenta carregar
+            missing.append(mod)
+            continue
         try:
             lib = _load(mod)
             slots = lib.getSlotList(tokenPresent=True)
@@ -74,6 +97,8 @@ def detect(module=None):
             found.append((mod, lib, slot))
     if not found:
         detail = f" Bibliotecas que não abriram: {'; '.join(failures)}." if failures else ""
+        if missing:
+            detail += f" Não existem nesta máquina: {'; '.join(missing)}."
         raise RuntimeError("Nenhum token conectado." + detail)
     if len(found) > 1:
         raise RuntimeError(f"Mais de um token conectado ({len(found)}); deixe só um.")
