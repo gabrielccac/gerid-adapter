@@ -136,9 +136,15 @@ def do_diagnose():
     ]
     if net["tcp_8443"].startswith("falhou"):
         problems.append({"item": "rede", "estado": net["veredito"]})
-    return {"problemas": problems, "token": state["token"], "pin": state["pin"],
-            "totp": state["totp"], "rede_443": net["tcp_443"], "rede_8443": net["tcp_8443"],
-            "egress_ip": net["egress_ip"], "veredito_rede": net["veredito"]}
+    browser = state.get("navegador")
+    if browser and browser.startswith("ausente"):
+        problems.append({"item": "navegador do captcha", "estado": browser})
+    result = {"problemas": problems, "token": state["token"], "pin": state["pin"],
+              "totp": state["totp"], "rede_443": net["tcp_443"], "rede_8443": net["tcp_8443"],
+              "egress_ip": net["egress_ip"], "veredito_rede": net["veredito"]}
+    if browser:
+        result["navegador"] = browser
+    return result
 
 
 def _attempts():
@@ -156,21 +162,42 @@ def _with_fresh_captcha(factory, state_dir):
 
     O 428 é o portal exigindo captcha de imagem quando a nota do token ficou baixa:
     mesmo diagnóstico do 400, e um token melhor (fallback headed) dispensa a imagem.
+    Falha de ambiente (ex.: Chrome não instalado) não se repete: o navegador sai da fila.
+    Se nada passar, o erro final traz a última causa de cada navegador tentado.
     """
+    causes = {}  # navegador -> último erro (ordem da primeira tentativa)
+    unavailable = set()
     last = None
     for backend in _attempts():
+        if backend in unavailable:
+            continue
         try:
             token = _mint(state_dir, backend=backend)
+        except recaptcha_mod.BrowserUnavailable as error:  # ambiente: não adianta repetir
+            unavailable.add(backend)
+            causes[backend] = last = error
+            continue
         except RuntimeError as error:  # mint falhou neste navegador: tenta o próximo
-            last = error
+            causes[backend] = last = error
             continue
         try:
             return factory(token)
         except ApiError as error:
-            last = error
             if getattr(error, "status", None) not in (400, 428):
                 raise
-    raise last
+            causes[backend] = last = error
+    raise _captcha_failure(causes, last)
+
+
+def _captcha_failure(causes, last):
+    """Um erro com a causa de cada navegador distinto (sem repetir), no tipo e status do último."""
+    if last is None:
+        return RuntimeError("nenhum navegador do captcha configurado")
+    message = " | ".join(f"{backend}: {error}" for backend, error in causes.items())
+    error = (ApiError if isinstance(last, ApiError) else RuntimeError)(message)
+    error.status = getattr(last, "status", None)
+    error.__cause__ = last
+    return error
 
 
 def do_notifications(first=0, calls=None):

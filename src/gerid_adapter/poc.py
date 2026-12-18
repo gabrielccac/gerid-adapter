@@ -884,12 +884,14 @@ def cmd_watch(args):
 def diagnose():
     """Pré-verificação local (sem rede, sem login): A3 plugado? PIN/TOTP no cofre?
 
-    Devolve {"token": ..., "pin": ..., "totp": ...} só com estado, nunca segredos.
+    Devolve {"token": ..., "pin": ..., "totp": ..., "navegador": ...} só com estado, nunca
+    segredos. "navegador" é o Chrome do captcha ("ok (<caminho>)" ou "ausente (...)").
     """
     from gerid_adapter import pin as pin_store
     from gerid_adapter.token import Token
 
-    result = {"token": "ausente", "pin": "desconhecido", "totp": "desconhecido"}
+    result = {"token": "ausente", "pin": "desconhecido", "totp": "desconhecido",
+              "navegador": _browser_state()}
     try:
         token = Token(None)
     except Exception as error:
@@ -919,6 +921,16 @@ def diagnose():
     return result
 
 
+def _browser_state():
+    """Chrome do captcha (cdp-headed, padrão do MCP): só olha o disco, não abre nada."""
+    from gerid_adapter import recaptcha
+
+    try:
+        return recaptcha.chrome_state()
+    except Exception as error:  # diagnóstico nunca derruba: reporta e segue
+        return f"desconhecido ({type(error).__name__})"
+
+
 def _totp_state(pin_store):
     try:
         pin_store.get_totp_secret()
@@ -946,6 +958,10 @@ def cmd_diagnose(args):
     print(f"Rede 443: {net['tcp_443']}")
     print(f"Rede 8443: {net['tcp_8443']} (login mTLS)")
     print(f"Saída: {net['egress_ip'] or 'desconhecida'} | {net['veredito']}")
+    # O navegador é reportado sempre, mas não muda o código de saída: o "diagnose" responde
+    # "dá para logar?" (token, PIN, TOTP, 8443), e quem só usa rotas sem captcha não depende dele.
+    browser = state.get("navegador") or _browser_state()
+    print(f"Navegador do captcha: {browser}")
     ok = (
         not state["token"].startswith("ausente")
         and state["pin"].startswith("ok")
@@ -1057,8 +1073,10 @@ def main(argv=None):
     api.add_argument("--page", type=int, default=1, help="página da busca")
     api.add_argument("--page-size", type=int, default=20, help="itens por página (1-100)")
     api.add_argument("--session-state", help="estado do portal (padrão: portal-session.json da pasta de estado)")
-    api.add_argument("--browser", default="cloak", choices=("cloak", "cdp", "cdp-headed"),
-                     help="mint do captcha: cloak, cdp (perfil existente) ou cdp-headed (janela fora da tela)")
+    api.add_argument("--browser", choices=("cloak", "cdp", "cdp-headed"),
+                     help="mint do captcha: cloak, cdp (perfil existente) ou cdp-headed (Chrome com a janela "
+                          "fora da tela). Padrão da CLI: INSS_BROWSER ou cloak. O MCP usa cdp-headed "
+                          "primeiro e cloak de reserva")
     api.add_argument("--headless", action="store_true",
                      help="cdp em headless (sem janela; exige o perfil já aquecido)")
     api.set_defaults(func=cmd_api)
