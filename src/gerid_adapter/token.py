@@ -13,6 +13,69 @@ DEFAULT_MODULES = {
     "linux": "/usr/lib/libaetpkss.so",
 }
 
+# Bibliotecas PKCS#11 testadas em ordem quando nada é fixado: usa-se a que enxergar um token plugado.
+CANDIDATE_MODULES = {
+    "win32": [
+        "aetpkss1.dll",  # SafeSign (G&D / Valid)
+        "eTPKCS11.dll",  # SafeNet / Aladdin eToken
+        "eps2003csp11.dll",  # Feitian ePass2003
+        "WDPKCS.dll",  # Watchdata
+        "ngp11v211.dll",  # GD StarSign
+    ],
+    "darwin": [DEFAULT_MODULES["darwin"], "/usr/local/lib/libeTPkcs11.dylib", "/usr/local/lib/libcastle.1.0.0.dylib"],
+    "linux": [DEFAULT_MODULES["linux"], "/usr/lib/libeToken.so", "/usr/lib/libcastle.so.1.0.0"],
+}
+
+# Mantém as bibliotecas carregadas vivas: descarregar uma DLL PKCS#11 no meio do processo pode travar.
+_LOADED = {}
+
+
+def configured_modules(module=None):
+    """Módulo explícito, ou a lista de GERID_PKCS11_MODULE (separada por ';'), ou os candidatos da plataforma."""
+    if module:
+        return [module]
+    env = os.environ.get("GERID_PKCS11_MODULE", "").strip()
+    if env:
+        return [m.strip() for m in env.split(";") if m.strip()]
+    return list(CANDIDATE_MODULES.get(sys.platform, [DEFAULT_MODULES.get(sys.platform)]))
+
+
+def _load(module):
+    lib = _LOADED.get(module)
+    if lib is None:
+        lib = PyKCS11.PyKCS11Lib()
+        lib.load(module)
+        _LOADED[module] = lib
+    return lib
+
+
+def detect(module=None):
+    """Acha o token plugado testando cada biblioteca. Devolve (módulo, lib, slot). Só lê; não faz login."""
+    found, failures, seen = [], [], set()
+    for mod in configured_modules(module):
+        try:
+            lib = _load(mod)
+            slots = lib.getSlotList(tokenPresent=True)
+        except Exception as error:  # biblioteca não instalada ou que não abre: tenta a próxima
+            failures.append(f"{mod}: {error}")
+            continue
+        for slot in slots:
+            try:
+                serial = lib.getTokenInfo(slot).serialNumber.strip()
+            except Exception as error:
+                failures.append(f"{mod}: {error}")
+                continue
+            if serial in seen:  # o mesmo token visto por duas bibliotecas
+                continue
+            seen.add(serial)
+            found.append((mod, lib, slot))
+    if not found:
+        detail = f" Bibliotecas que não abriram: {'; '.join(failures)}." if failures else ""
+        raise RuntimeError("Nenhum token conectado." + detail)
+    if len(found) > 1:
+        raise RuntimeError(f"Mais de um token conectado ({len(found)}); deixe só um.")
+    return found[0]
+
 # Qualquer um destes estados impede o login automático: errar de novo pode bloquear o token.
 UNSAFE_PIN_FLAGS = {
     "CKF_USER_PIN_COUNT_LOW": "já houve tentativa de PIN errada",
@@ -28,15 +91,7 @@ class PinError(RuntimeError):
 
 class Token:
     def __init__(self, module=None):
-        self.module = module or os.environ.get("GERID_PKCS11_MODULE") or DEFAULT_MODULES.get(sys.platform)
-        self.lib = PyKCS11.PyKCS11Lib()
-        self.lib.load(self.module)
-        slots = self.lib.getSlotList(tokenPresent=True)
-        if not slots:
-            raise RuntimeError("Nenhum token conectado.")
-        if len(slots) > 1:
-            raise RuntimeError(f"Mais de um token conectado ({len(slots)}); deixe só um.")
-        self.slot = slots[0]
+        self.module, self.lib, self.slot = detect(module)
         info = self.lib.getTokenInfo(self.slot)
         self.label = info.label.strip()
         self.serial = info.serialNumber.strip()

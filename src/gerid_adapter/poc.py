@@ -880,7 +880,8 @@ def diagnose():
         result["totp"] = _totp_state(pin_store)
         return result
     try:
-        result["token"] = f"{token.label} (série {token.serial})"
+        module = getattr(token, "module", None)
+        result["token"] = f"{token.label} (série {token.serial})" + (f"; biblioteca {os.path.basename(module)}" if module else "")
         unsafe = token.unsafe_pin_state()
         if unsafe:
             result["pin"] = "inseguro: " + "; ".join(unsafe)

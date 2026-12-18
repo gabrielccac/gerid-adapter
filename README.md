@@ -59,7 +59,9 @@ uv run gerid-poc export --customer victor --out ~/victor.gerid
 Na máquina do cliente, com o token plugado, `uv run gerid-poc import victor.gerid` pede a senha numa
 página local (127.0.0.1) e grava PIN (pela série do token, sem login) e TOTP no cofre do sistema. O
 passo a passo para o cliente colar no Claude fica em `customers/<cliente>/INSTALACAO.md`.
-Token de outra marca: `GERID_PKCS11_MODULE=<biblioteca PKCS#11>` (ou `--module`).
+O token é detectado sozinho: o adaptador testa as bibliotecas PKCS#11 conhecidas da plataforma
+(SafeSign, SafeNet, Feitian ePass2003, Watchdata, StarSign) e usa a que enxergar o token plugado.
+Para fixar uma ou mais: `GERID_PKCS11_MODULE=<biblioteca>[;<outra>]` (ou `--module`).
 
 ## Persistência da sessão
 
@@ -168,7 +170,7 @@ prepara o CloakBrowser usado como opção de reserva.
 | `GERID_TUNNEL_443=127.0.0.1:8445` | Desvia a 443 do GERID para o túnel (o TGC exige o mesmo egresso do login) |
 | `GERID_STATE_DIR` | Troca o diretório de sessão (padrão `.local/`) |
 | `GERID_DOWNLOAD_DIR` | Pasta dos PDFs baixados (padrão `~/.local/share/jurisync/documents`). As respostas trazem `savedAs` (nome portável): outro sistema lê o arquivo dessa pasta por esse nome |
-| `GERID_PKCS11_MODULE` | Biblioteca PKCS#11 de tokens que não são SafeSign |
+| `GERID_PKCS11_MODULE` | Fixa a(s) biblioteca(s) PKCS#11, separadas por `;` (padrão: detecção automática) |
 | `GERID_CAPTCHA_BUDGET` | Segundos até o MCP responder com um aviso em vez de estourar o tempo do cliente (padrão 50) |
 | `INSS_BROWSER=cdp-headed` \| `cdp` \| `cloak` | Backend preferido do MCP (padrão `cdp-headed`). No CLI, selecione com `--browser`. |
 | `INSS_RECAPTCHA_KEY` | Sobrescreve a site key lida na página real (uso normal: não definir) |
@@ -195,3 +197,7 @@ Módulos PKCS#11 padrão do SafeSign: `libaetpkss.dylib` (macOS),
 ## Requerimento de Salário-Maternidade Urbano
 
 O comando `gerid-sm` prepara e valida um caso de parto com certidão, gera uma confirmação para revisão e, após aprovação, protocola e inclui o advogado. Veja o [guia do fluxo e da validação](docs/salario-maternidade.md).
+
+## Requerimentos de BPC/LOAS e Auxílio-Acidente
+
+O comando `gerid-req` prepara e valida um caso de BPC/LOAS (deficiente ou idoso) ou de auxílio-acidente em todas as etapas do formulário, até a agência e o órgão pagador, gera uma confirmação para revisão e, só após aprovação, protocola, confere o procurador e salva o comprovante. Veja o [guia](docs/requerimentos.md).
