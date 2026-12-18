@@ -34,7 +34,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 from pydantic import Field
 
-from gerid_adapter import auth, docs
+from gerid_adapter import auth, docs, mcp_requerimentos
 from gerid_adapter import recaptcha as recaptcha_mod
 from gerid_adapter.api import ApiError, CaptchaChallenge, PortalApi
 from gerid_adapter.paths import state_dir
@@ -168,6 +168,8 @@ def do_diagnose():
               "egress_ip": net["egress_ip"], "veredito_rede": net["veredito"]}
     if browser is not None:
         result["navegador"] = browser.detalhe
+    if state.assinador is not None:  # GERID_SIGNER em uso (chave acrescentada; as outras não mudam)
+        result["assinador"] = state.assinador
     return result
 
 
@@ -715,6 +717,11 @@ async def read_document_tool(
 )
 async def list_downloads_tool() -> dict[str, Any]:
     return await _call(lambda: do_list_downloads(), "gerid_list_downloads")
+
+
+# Requerimentos (preparar → revisão humana → protocolar): ferramentas em `mcp_requerimentos`.
+# Aqui a sessão é provada no servidor antes (como nas CLIs): um 401 na criação não é repetido.
+mcp_requerimentos.registrar(server, _call, ensure=lambda pasta: do_ensure(pasta, verificar=True), state_dir=lambda: _state_dir())
 
 
 def main(argv=None):

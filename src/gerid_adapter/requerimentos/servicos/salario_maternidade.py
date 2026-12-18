@@ -71,6 +71,7 @@ def selecionar_campos(definicoes, respostas):
 class SalarioMaternidade(Servico):
     sigla = "TSMU"
     id_servico = TSMU_ID
+    descricao = "Salário-Maternidade Urbano (parto com certidão)"
     modelo = Caso
     orgao_pagador = OBRIGATORIO
     pendencia_data_vaga_ilegivel = True

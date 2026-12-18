@@ -1,12 +1,13 @@
 """CLI do GERID: handshake mTLS com a chave do token A3, sessão do portal e API.
 
-  uv run gerid-poc check     # sem PIN: token, cadeia e handshake sem certificado de cliente
+  uv run gerid-poc check     # sem PIN: assinador, cadeia e handshake sem certificado de cliente
   uv run gerid-poc pin-set   # grava o PIN no cofre do sistema (você digita no terminal)
   uv run gerid-poc login     # UM login no token + handshake com certificado + GET no GERID
   uv run gerid-poc authorize # OAuth + TOTP com o TGC salvo (sem PIN)
   uv run gerid-poc session   # troca do access_token + papel e estado p/ o browser (sem PIN)
   uv run gerid-poc api       # chamadas read-only à API do portal com o token salvo (sem PIN)
 
+O assinador vem de GERID_SIGNER (padrão: token A3 por PKCS#11; também windows, pfx e auto).
 Só argparse e impressão: o trabalho é do núcleo (`auth.py`), que não imprime nada.
 """
 
@@ -134,21 +135,74 @@ def _report(problems):
 # --- comandos ---------------------------------------------------------------------
 
 
-def cmd_check(args):
-    token = Token(args.module)
+def _signer_kind():
+    from gerid_adapter.signers.select import signer_kind
+
     try:
-        print(f"Token: {token.label} (série {token.serial})")
-        problems = token.unsafe_pin_state()
-        print("  estado do PIN: " + ("; ".join(problems) if problems else "OK, nenhuma tentativa errada"))
-        _, chain = token.end_entity()
-        print(f"  titular: {chain[0].subject.rfc4514_string()}")
-        print(f"  cadeia enviada: {' <- '.join(c.subject.get_attributes_for_oid(x509.NameOID.COMMON_NAME)[0].value for c in chain)}")
-        print(f"  validade: até {chain[0].not_valid_after_utc:%d/%m/%Y}")
-        try:
-            pin_store.get_pin(token.serial)
-            print("  PIN no cofre: sim")
-        except LookupError:
-            print("  PIN no cofre: não (rode: uv run gerid-poc pin-set)")
+        return signer_kind()
+    except ValueError as error:
+        raise RuntimeError(str(error)) from None
+
+
+def _open_signer(args):
+    """Assinador de GERID_SIGNER, sem PIN. O padrão (pkcs11) é o `Token` de sempre."""
+    from gerid_adapter.signers.select import open_signer
+
+    kind = _signer_kind()
+    if kind == "pkcs11":
+        return Token(args.module)
+    return open_signer(kind, args.module)
+
+
+def _kind(signer):
+    kind = getattr(signer, "kind", "pkcs11")
+    return kind if kind in ("pkcs11", "windows", "pfx") else "pkcs11"
+
+
+WINDOWS_PIN = "não usado (o driver do Windows pede o PIN na janela dele, se precisar)"
+
+
+def cmd_check(args):
+    token = _open_signer(args)
+    kind = _kind(token)
+    try:
+        if kind == "pkcs11":
+            print(f"Token: {token.label} (série {token.serial})")
+            problems = token.unsafe_pin_state()
+            print("  estado do PIN: " + ("; ".join(problems) if problems else "OK, nenhuma tentativa errada"))
+        else:
+            print(f"Assinador: {kind} (GERID_SIGNER) | {token.describe()}")
+        opened = True
+        if kind == "pfx":  # o A1 só mostra o certificado aberto com a senha (arquivo: sem contador de tentativas)
+            try:
+                password = pin_store.get_pin(token.pin_id())
+            except LookupError:
+                print("  senha do A1 no cofre: não (rode: uv run gerid-poc pin-set)")
+                opened = False
+            else:
+                try:
+                    token.unlock(password)  # PinError: main() mostra "PARADO" e não repete
+                finally:
+                    password = None
+        ident, chain = token.end_entity() if opened else (None, None)
+        if chain:
+            print(f"  titular: {chain[0].subject.rfc4514_string()}")
+            print(f"  cadeia enviada: {' <- '.join(c.subject.get_attributes_for_oid(x509.NameOID.COMMON_NAME)[0].value for c in chain)}")
+            print(f"  validade: até {chain[0].not_valid_after_utc:%d/%m/%Y}")
+        if kind == "windows":
+            provider = token.provider(ident)
+            if provider:
+                print(f"  provedor da chave: {provider}")
+            print(f"  PIN no cofre: {WINDOWS_PIN}")
+        elif kind == "pfx":
+            if chain:
+                print("  senha do A1 no cofre: sim")
+        else:
+            try:
+                pin_store.get_pin(token.pin_id())
+                print("  PIN no cofre: sim")
+            except LookupError:
+                print("  PIN no cofre: não (rode: uv run gerid-poc pin-set)")
     finally:
         token.close()
 
@@ -163,9 +217,23 @@ def cmd_check(args):
 
 
 def cmd_pin_set(args):
-    token = Token(args.module)
+    token = _open_signer(args)
+    kind = _kind(token)
     try:
-        pin_store.set_pin_interactive(token.serial)
+        if kind == "windows":
+            print("GERID_SIGNER=windows não guarda PIN no cofre: o driver do Windows pede o PIN na janela dele,"
+                  " se precisar. Nada foi gravado.")
+            return 1
+        if kind == "pfx":
+            def check(password):  # o arquivo confere a senha antes de gravar (uma abertura, sem repetir)
+                try:
+                    token.unlock(password)
+                except PinError:
+                    raise SystemExit("O arquivo A1 recusou a senha; nada foi gravado.") from None
+
+            pin_store.set_pin_interactive(token.pin_id(), prompt=f"Senha do {token.label}", check=check)
+        else:
+            pin_store.set_pin_interactive(token.pin_id())
     finally:
         token.close()
 
@@ -245,17 +313,29 @@ def cmd_import(args):
         print(f"Não instalei nada: {error}")
         return 1
     pin = env.get(bundle.PIN_VAR, "")
-    if not pin:
+    windows = _signer_kind() == "windows"  # o driver pede o PIN na janela dele: nada de PIN no cofre
+    if not pin and not windows:
         print(f"Não instalei nada: o pacote não tem {bundle.PIN_VAR}.")
         return 1
-    token = Token(args.module)  # só lê a série; nenhum login, nenhuma tentativa de PIN
+    token = _open_signer(args)  # só lê a identificação; nenhum login, nenhuma tentativa de PIN
+    kind = _kind(token)
     try:
         serial, unsafe = token.serial, token.unsafe_pin_state()
+        pin_id = None if kind == "windows" else token.pin_id()
+        label = token.label if kind == "pfx" else None
     finally:
         token.close()
     pin_store.set_totp_secret(secret)
-    pin_store.set_pin(serial, pin)
-    print(f"Credenciais gravadas no cofre do sistema: TOTP e PIN do token série {serial}.")
+    if kind == "windows":
+        print("Credenciais gravadas no cofre do sistema: TOTP (GERID_SIGNER=windows não usa PIN no cofre;"
+              " o PIN do pacote, se havia, foi ignorado).")
+    elif kind == "pfx":
+        pin_store.set_pin(pin_id, pin)
+        print(f"Credenciais gravadas no cofre do sistema: TOTP e senha do {label}.")
+    else:
+        pin_store.set_pin(pin_id, pin)
+        print(f"Credenciais gravadas no cofre do sistema: TOTP e PIN do token série {serial}.")
+    pin = None
     print(f"Confira no app autenticador: o código atual termina em ...{totp.code(secret)[-2:]}.")
     if unsafe:
         print("ATENÇÃO, o token já registra: " + "; ".join(unsafe) + ". Não tente login até conferir o PIN.")
@@ -275,7 +355,7 @@ def cmd_prepare_browser(args):
 def cmd_login(args):
     folder = state_dir(getattr(args, "dir", None))
     try:
-        auth.login(folder, getattr(args, "module", None), path=getattr(args, "path", CAS_PATH), on_event=show)
+        result = auth.login(folder, getattr(args, "module", None), path=getattr(args, "path", CAS_PATH), on_event=show)
     except FalhaSessao as error:
         if error.motivo is Motivo.REDE_8443:
             print(error)
@@ -286,7 +366,10 @@ def cmd_login(args):
             print(f"\nPARADO: {error}")
             return 2
         raise
-    print("\nOK: handshake mTLS com a chave do token concluído sem digitar o PIN.")
+    if getattr(result, "assinador", "pkcs11") == "pkcs11":
+        print("\nOK: handshake mTLS com a chave do token concluído sem digitar o PIN.")
+    else:
+        print(f"\nOK: handshake mTLS concluído com o assinador {result.assinador} (GERID_SIGNER).")
     return 0
 
 
@@ -420,8 +503,12 @@ def cmd_diagnose(args):
     from gerid_adapter import net as netprobe
 
     state = auth.diagnose(getattr(args, "module", None))
-    print(f"Token A3: {state.token.detalhe}")
-    print(f"PIN: {state.pin.detalhe}")
+    if state.assinador in (None, "pkcs11"):
+        print(f"Token A3: {state.token.detalhe}")
+        print(f"PIN: {state.pin.detalhe}")
+    else:
+        print(f"Assinador ({state.assinador}, GERID_SIGNER): {state.token.detalhe}")
+        print(f"{'Senha do A1' if state.assinador.endswith('pfx') else 'PIN'}: {state.pin.detalhe}")
     print(f"TOTP: {state.totp.detalhe}")
     net = netprobe.gerid_status()
     print(f"Rede 443: {net['tcp_443']}")
@@ -499,8 +586,10 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="gerid-poc", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--module", help="biblioteca PKCS#11 (padrão: SafeSign do sistema)")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("check").set_defaults(func=cmd_check)
-    sub.add_parser("pin-set").set_defaults(func=cmd_pin_set)
+    sub.add_parser("check", help="sem PIN: assinador (GERID_SIGNER), cadeia e handshake sem certificado").set_defaults(
+        func=cmd_check)
+    sub.add_parser("pin-set", help="grava no cofre o PIN do token (ou a senha do A1 com GERID_SIGNER=pfx)").set_defaults(
+        func=cmd_pin_set)
     dir_help = "pasta de estado (padrão: GERID_STATE_DIR ou .local/ do repositório)"
     login = sub.add_parser("login")
     login.add_argument("--path", default=CAS_PATH, help="caminho do GET depois do handshake")

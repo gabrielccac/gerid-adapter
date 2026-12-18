@@ -190,6 +190,10 @@ def test_events_carry_no_secret_values(cas, tmp_path):
 
 
 class FakeToken:
+    """Token PKCS#11 falso com a interface de Signer usada pelo login (pin_id, unlock == login)."""
+
+    kind = "pkcs11"
+
     def __init__(self, unsafe=(), login_error=None):
         from tests.test_http import _self_signed
 
@@ -204,10 +208,15 @@ class FakeToken:
     def unsafe_pin_state(self):
         return list(self.unsafe)
 
+    def pin_id(self, leaf=None):
+        return self.serial
+
     def login(self, pin):
         self.logins += 1
         if self.login_error:
             raise self.login_error
+
+    unlock = login
 
     def private_key(self, ident):
         return "handle"
@@ -496,6 +505,9 @@ def test_diagnosis_is_structured_and_keeps_the_legacy_dict(monkeypatch):
         def unsafe_pin_state(self):
             return []
 
+        def pin_id(self, leaf=None):
+            return self.serial
+
         def close(self):
             pass
 
@@ -509,5 +521,6 @@ def test_diagnosis_is_structured_and_keeps_the_legacy_dict(monkeypatch):
     assert state.como_dict() == {
         "token": "TOKEN (série 123); biblioteca libaetpkss.so", "pin": "ok (no cofre)",
         "totp": "ausente no cofre (grave com: uv run gerid-poc totp-set)", "navegador": "ok (/chrome)",
+        "assinador": "pkcs11",
     }
     assert auth.Diagnostico.de_dict(state.como_dict()) == state

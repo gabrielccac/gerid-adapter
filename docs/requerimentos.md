@@ -2,6 +2,8 @@
 
 O comando `gerid-req` segue o desenho do `gerid-sm`: `preparar` percorre o formulário do GERID até a última validação e **não envia nada**; `protocolar` cria o requerimento **somente** com o código de confirmação de uma preparação revisada, da mesma versão dos dados e dos anexos. Usa a mesma sessão do `gerid-adapter` e o mesmo motor do salário-maternidade (`gerid_adapter/requerimentos/`): cada serviço é uma definição consumida por ele.
 
+O mesmo fluxo também está no servidor MCP (`gerid_requerimento_preparar`, `gerid_requerimento_protocolar`, `gerid_requerimento_reconciliar`...), com o mesmo motor, registro e trava por caso: veja "Requerimentos pelo agente (MCP)" no README.
+
 | `servico` | Serviço no GERID | id |
 |---|---|---|
 | `TBSBAPD` | Benefício Assistencial à Pessoa com Deficiência - BPC/LOAS | 1655 |

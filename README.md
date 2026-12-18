@@ -116,10 +116,10 @@ com uma conexão por requisição.
 
 ## Servidor MCP (Claude)
 
-`gerid-mcp` expõe 10 ferramentas (`gerid_diagnose`, `gerid_ensure_session`, `gerid_end_session`,
+`gerid-mcp` expõe 10 ferramentas de consulta (`gerid_diagnose`, `gerid_ensure_session`, `gerid_end_session`,
 `gerid_list_notifications`, `gerid_search_tasks`, `gerid_get_task`,
 `gerid_get_process`, `gerid_get_attachment`, `gerid_read_document`,
-`gerid_list_downloads`). Documentos são salvos na pasta de downloads (`GERID_DOWNLOAD_DIR`, 0600)
+`gerid_list_downloads`) e 6 de requerimento (ver "Requerimentos pelo agente (MCP)" abaixo). Documentos são salvos na pasta de downloads (`GERID_DOWNLOAD_DIR`, 0600)
 e a ferramenta devolve a 1ª janela do **texto extraído do PDF** para o agente
 analisar/resumir; `gerid_read_document` (com `nextOffset`) continua a leitura.
 A sessão renova sozinha. Nas rotas com CAPTCHA, o MCP usa `cdp-headed` por
@@ -225,8 +225,8 @@ prepara o CloakBrowser usado como opção de reserva.
 | `GERID_CERT_CPF` | CPF (11 dígitos) do titular do certificado a usar, quando o token tem mais de um titular |
 | `GERID_CERT_SERIAL` | Série (hex ou decimal) do certificado a usar, quando o token tem mais de um |
 | `GERID_DEBUG_PAGES=1` | Grava, na pasta de estado, o HTML e os cabeçalhos (cookies sem valor) de cada salto do CAS: `pos-login.html`, `authorize-N.html`, `authorize-Nb.html` e os `*.headers.txt`. Sem ela, só `cookies.json`, `oauth-fragment.txt` e os JWTs são gravados |
-| `GERID_SIGNER` | `pkcs11` (padrão) \| `windows` \| `pfx` \| `auto`: origem da chave (ver "Assinadores"; só `pkcs11` está ligado ao login por enquanto) |
-| `GERID_PFX_PATH` | Caminho do arquivo A1 quando `GERID_SIGNER=pfx` (a senha nunca vai em variável) |
+| `GERID_SIGNER` | `pkcs11` (padrão) \| `windows` \| `pfx` \| `auto`: origem da chave no login, no `diagnose`, no `check`, no `pin-set` e no `import` (ver "Assinadores") |
+| `GERID_PFX_PATH` | Caminho do arquivo A1 quando `GERID_SIGNER=pfx` (a senha fica no cofre, gravada com `gerid-poc pin-set`; nunca em variável nem em argumento) |
 | `GERID_API_MIN_INTERVAL` | Intervalo mínimo, em segundos, entre requisições à API do portal, compartilhado pelo processo inteiro (padrão `0.6`; aceita vírgula). O portal bloqueia com 406 por volta de 2 chamadas/s |
 | `GERID_KEEPALIVE=0` | Desliga o reaproveitamento da conexão TLS com a API do portal (padrão: ligado). O CAS nunca usa keep-alive |
 | `GERID_CAPTCHA_BUDGET` | Segundos até o MCP responder com um aviso em vez de estourar o tempo do cliente (padrão 50) |
@@ -234,7 +234,8 @@ prepara o CloakBrowser usado como opção de reserva.
 | `INSS_CHROME_PATH` | Caminho do executável do Chrome, se não estiver num local padrão |
 | `INSS_RECAPTCHA_KEY` | Sobrescreve a site key lida na página real (uso normal: não definir) |
 | `src/gerid_adapter/api.py` | Chamadas read-only à API interna do portal com o token do GERID (tarefa, anexo, processo), por HTTP puro e sem PIN |
-| `src/gerid_adapter/mcp_server.py` | Servidor MCP: 10 ferramentas sobre `session`+`api`+`docs`, com renovação e captcha automáticos |
+| `src/gerid_adapter/mcp_server.py` | Servidor MCP: 10 ferramentas de consulta sobre `session`+`api`+`docs`, com renovação e captcha automáticos, e o registro das de requerimento |
+| `src/gerid_adapter/mcp_requerimentos.py` | Ferramentas MCP de requerimento sobre o mesmo motor das CLIs (`requerimentos/execucao.py` + `motor.py`) |
 | `src/gerid_adapter/docs.py` | Leitura local dos PDFs baixados (texto via pypdf) em janelas paginadas |
 | `src/gerid_adapter/net.py` | Prova de conectividade (TCP 443/8443, IP de saída) e espera (`watch`) — sem tocar no token |
 | `src/gerid_adapter/http.py` | Único transporte HTTP/1.1 (tlslite-ng): API do portal (`TlsHttp`) e CAS (`CasHttp`), com túnel, certificado de cliente na 8443 e verificação do servidor antes de enviar dados |
@@ -250,16 +251,40 @@ PKCS#1 v1.5 do handshake. A interface fica em `gerid_adapter.signers.base.Signer
 regras e as variáveis `GERID_CERT_CPF` / `GERID_CERT_SERIAL`. `open_signer()` escolhe por
 `GERID_SIGNER`:
 
-| `GERID_SIGNER` | Origem | Estado |
+| `GERID_SIGNER` | Origem | PIN/senha |
 |---|---|---|
-| `pkcs11` (padrão) | Token A3 pela biblioteca PKCS#11 do fabricante (`token.Token`) | É o que o login usa hoje |
-| `windows` | Repositório `CurrentUser\My` do Windows com a chave por CNG: qualquer token/cartão cujo driver registre o certificado no Windows, ou A1 importado | **Ainda não ligado ao login** |
-| `pfx` | Arquivo A1 `.pfx`/`.p12` em `GERID_PFX_PATH`; a senha vem do chamador (cofre), nunca de variável | **Ainda não ligado ao login** |
-| `auto` | PKCS#11 primeiro; no Windows, sem token por PKCS#11, o repositório do sistema | **Ainda não ligado ao login** |
+| `pkcs11` (padrão) | Token A3 pela biblioteca PKCS#11 do fabricante (`token.Token`): exatamente o comportamento de sempre | PIN no cofre, pela série do token (`pin:<série>`): um único `C_Login` |
+| `windows` | Repositório `CurrentUser\My` do Windows com a chave por CNG: qualquer token/cartão cujo driver registre o certificado no Windows, ou A1 importado | Nada no cofre: se a chave pedir PIN, quem pede é a janela do próprio driver/CSP |
+| `pfx` | Arquivo A1 `.pfx`/`.p12` em `GERID_PFX_PATH` | Senha no cofre, pelo SHA-256 do arquivo (`pin:pfx-sha256:<hash>`), gravada com `gerid-poc pin-set` |
+| `auto` | PKCS#11 primeiro; no Windows, só quando **nenhum** token é achado por PKCS#11, o repositório do sistema | Conforme o assinador escolhido |
 
-O assinador `windows` nunca abre janela do driver: sem PIN, uma chave que exige interação falha com
-mensagem clara; com PIN, ele vai para a chave em silêncio e um PIN recusado não é repetido. Um A1 em
-disco é menos seguro que um A3 (o arquivo pode ser copiado e a senha atacada por força bruta).
+O login (`gerid-poc login`, `ensure`, `watch`, o MCP) segue sempre a mesma ordem: sonda a 8443 antes
+de abrir o assinador; abre o assinador de `GERID_SIGNER`; com `pfx`, lê a senha do cofre e abre o
+arquivo uma vez (ele só mostra o certificado depois disso); escolhe o certificado; com `pkcs11`, para
+se o token já registra tentativa errada/bloqueio e senão faz um único `C_Login` com o PIN do cofre;
+assina o handshake mTLS e verifica o certificado do servidor antes de mandar qualquer dado. PIN ou
+senha recusados nunca são repetidos e nunca levam a tentar outro assinador (nem no `auto`: a troca
+só acontece antes de qualquer PIN, quando não há token PKCS#11).
+
+```bash
+# A1 em arquivo: a senha vai para o cofre (digitada no terminal e conferida no arquivo)
+export GERID_SIGNER=pfx GERID_PFX_PATH=~/certificados/titular.pfx
+uv run gerid-poc pin-set
+uv run gerid-poc check      # assinador, titular e cadeia
+uv run gerid-poc diagnose   # "Assinador (pfx, GERID_SIGNER): ..." e "Senha do A1: ok (...)"
+
+# Token/cartão visto pelo Windows (sem PIN no cofre)
+set GERID_SIGNER=windows
+uv run gerid-poc diagnose
+```
+
+`gerid-poc diagnose`, `check` e a ferramenta `gerid_diagnose` dizem qual assinador está em uso (o
+dicionário ganhou a chave `assinador`; as demais não mudaram). Sem `GERID_SIGNER`, a saída da CLI é a
+mesma de antes. Com `windows`, o diagnóstico e o `check` nunca abrem janela; só o login deixa o driver
+mostrar a dele (uma assinatura por login; PIN recusado na janela vira erro e não se repete). Fora do
+login (por exemplo, nos testes), o assinador `windows` continua silencioso: com PIN informado, ele vai
+para a chave sem janela. Um A1 em disco é menos seguro que um A3 (o arquivo pode ser copiado e a
+senha atacada por força bruta).
 
 ## Desenvolvimento
 
@@ -279,3 +304,45 @@ O comando `gerid-sm` prepara e valida um caso de parto com certidão, gera uma c
 ## Requerimentos de BPC/LOAS e Auxílio-Acidente
 
 O comando `gerid-req` prepara e valida um caso de BPC/LOAS (deficiente ou idoso) ou de auxílio-acidente em todas as etapas do formulário, até a agência e o órgão pagador, gera uma confirmação para revisão e, só após aprovação, protocola, confere o procurador e salva o comprovante. Veja o [guia](docs/requerimentos.md).
+
+## Requerimentos pelo agente (MCP)
+
+As mesmas operações do `gerid-sm` e do `gerid-req`, pelo mesmo motor e o mesmo registro local
+(`<pasta de estado>/salario-maternidade` e `<pasta de estado>/requerimentos`), com revisão humana
+obrigatória antes do envio:
+
+| Ferramenta | O que faz | Anotação |
+|---|---|---|
+| `gerid_requerimento_servicos` | Serviços (TSMU, TBSBAPD, TBAI, TAA), o modelo JSON do caso e as regras dos anexos; com `consultarPortal=true`, o catálogo de anexos do GERID (só GET) | somente leitura |
+| `gerid_requerimento_preparar` | Valida o caso em todas as etapas do formulário **sem criar nada** e grava o preparo; devolve `caso_id`, o `resumo` legível e o código `confirmacao` (ou `estado=revisar` com as pendências) | grava localmente |
+| `gerid_requerimento_protocolar` | Cria o requerimento a partir de `caso_id` + `confirmacao`; segue até procurador e comprovante | destrutiva, não idempotente |
+| `gerid_requerimento_reconciliar` | Para casos já enviados: acha o protocolo de um envio sem resposta (sem reenviar), registra o candidato aprovado e retoma procurador e comprovante | destrutiva, não idempotente |
+| `gerid_requerimento_consultar` | Estado local de um caso, protocolo e comprovante | somente leitura, sem rede |
+| `gerid_requerimento_listar` | Casos do registro local (CLI e MCP) | somente leitura, sem rede |
+
+Fluxo pelo agente: **preparar → mostrar o resumo ao usuário → "sim" explícito → protocolar.**
+
+1. `gerid_requerimento_preparar` com `servico` e `arquivoCaso` (caminho absoluto do JSON do caso;
+   anexos relativos à pasta dele, como na CLI) ou `caso` (o objeto) com `pastaAnexos`. Pendências
+   (perguntas do formulário, agência, órgão pagador) voltam em `estado=revisar`: complete e prepare de novo.
+2. O agente mostra o `resumo` ao usuário e só segue com a aprovação dele.
+3. `gerid_requerimento_protocolar` com o `caso_id` e o código `confirmacao` exatos.
+4. Se a resposta for `protocolo_indeterminado` (ou o cliente desistir por tempo), **não** protocole de
+   novo: `gerid_requerimento_reconciliar` mostra o `protocolo_candidato`; com a confirmação do usuário,
+   chame de novo com `protocolo=<candidato>`.
+
+Garantias (testadas em `tests/test_mcp_requerimentos.py`):
+
+- `preparar` só usa rotas de consulta e validação; nunca a de criação.
+- `protocolar` recusa sem tocar na rede (nem na sessão) sem o código certo, com dados ou anexos
+  alterados depois do preparo (o código cobre o sha256 de cada anexo) ou fora de `preparado`.
+- `enviando` é gravado antes do POST de criação. Envio sem resultado (tempo esgotado, conexão caída,
+  401/5xx, resposta ilegível) fica em `enviando`; só `reconciliar` resolve, e nunca reenvia.
+- Uma execução por caso: trava por caso (`travas/<caso>.lock` no registro) entre threads do MCP e
+  entre processos MCP × CLI; quem chega durante outra execução recebe `execucao_concorrente`.
+- Nenhum POST de criação ou de inclusão do procurador é repetido automaticamente: as rotas de
+  cadastro não passam pela fila do captcha das consultas, e o cliente do portal não tem nova tentativa.
+- As respostas não trazem conteúdo de anexo (só nome, tamanho e sha256), token, cookie, PIN ou TOTP;
+  os dados do requerente aparecem só no resumo devolvido ao usuário.
+
+Um caso preparado pela CLI só é protocolado pela CLI (o MCP guarda a origem do caso que ele mesmo preparou).
