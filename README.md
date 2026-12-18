@@ -89,7 +89,30 @@ nada (PIN e TOTP saem do cofre; o token A3 precisa estar plugado):
 3. TGC válido → `authorize` (TOTP) + troca + papel;
 4. senão → `login` (PIN) + authorize + session.
 
+A prova de vida (uma chamada ao portal) só acontece quando a verificação é
+pedida: `gerid-poc ensure`, a ferramenta `gerid_ensure_session` e as CLIs de
+requerimentos (`gerid-sm`, `gerid-req`), uma vez por execução. Nas consultas
+(`gerid-poc api` e as ferramentas de leitura do MCP) o `ifs_auth` dentro do prazo
+é usado direto; se a chamada real voltar **401** (token derrubado no servidor
+apesar do prazo), a sessão é renovada pulando o degrau "reusar" e a consulta é
+repetida **uma** vez. Um segundo 401 sobe como erro. As rotas que criam
+protocolo ou incluem procurador nunca são repetidas automaticamente.
 Os comandos `api` renovam sozinhos antes de chamar (`--no-refresh` desliga).
+
+### Ritmo e conexão com o portal
+
+O portal bloqueia com HTTP 406 por volta de 2 chamadas/s. Toda chamada à API do
+portal (inclusive troca + papel) passa por um limitador único do processo,
+compartilhado entre threads: intervalo mínimo de `GERID_API_MIN_INTERVAL`
+segundos entre requisições (padrão 0,6). Um 406 vira o erro "O portal bloqueou
+por excesso de chamadas (HTTP 406); aguarde..." e nunca é repetido.
+
+As consultas à API do portal reaproveitam a conexão TLS entre requisições
+seguidas (keep-alive; `GERID_KEEPALIVE=0` volta a uma conexão por requisição).
+Cada conexão nova verifica o certificado do servidor antes de enviar dados; se o
+servidor fechou a conexão ociosa sem devolver nenhum byte, só um GET é reaberto
+e repetido; POST nunca é repetido sozinho. O CAS (login/authorize/logout) segue
+com uma conexão por requisição.
 
 ## Servidor MCP (Claude)
 
@@ -204,6 +227,8 @@ prepara o CloakBrowser usado como opção de reserva.
 | `GERID_DEBUG_PAGES=1` | Grava, na pasta de estado, o HTML e os cabeçalhos (cookies sem valor) de cada salto do CAS: `pos-login.html`, `authorize-N.html`, `authorize-Nb.html` e os `*.headers.txt`. Sem ela, só `cookies.json`, `oauth-fragment.txt` e os JWTs são gravados |
 | `GERID_SIGNER` | `pkcs11` (padrão) \| `windows` \| `pfx` \| `auto`: origem da chave (ver "Assinadores"; só `pkcs11` está ligado ao login por enquanto) |
 | `GERID_PFX_PATH` | Caminho do arquivo A1 quando `GERID_SIGNER=pfx` (a senha nunca vai em variável) |
+| `GERID_API_MIN_INTERVAL` | Intervalo mínimo, em segundos, entre requisições à API do portal, compartilhado pelo processo inteiro (padrão `0.6`; aceita vírgula). O portal bloqueia com 406 por volta de 2 chamadas/s |
+| `GERID_KEEPALIVE=0` | Desliga o reaproveitamento da conexão TLS com a API do portal (padrão: ligado). O CAS nunca usa keep-alive |
 | `GERID_CAPTCHA_BUDGET` | Segundos até o MCP responder com um aviso em vez de estourar o tempo do cliente (padrão 50) |
 | `INSS_BROWSER=cdp-headed` \| `cdp` \| `cloak` | Backend preferido. No MCP, vai na frente da fila (padrão `cdp-headed`, com `cloak` de reserva). Na CLI, é o padrão de `--browser` (sem ela, `cloak`). |
 | `INSS_CHROME_PATH` | Caminho do executável do Chrome, se não estiver num local padrão |
