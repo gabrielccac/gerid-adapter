@@ -7,7 +7,8 @@ import time
 
 import pytest
 
-from gerid_adapter import poc
+from gerid_adapter import auth, poc
+from gerid_adapter.http import Response
 
 
 def jwt(exp_offset):
@@ -16,29 +17,47 @@ def jwt(exp_offset):
     return f"{seg({'alg': 'none'})}.{seg({'exp': exp})}."
 
 
+FAIL = {
+    "session": auth.Motivo.TROCA_FALHOU,
+    "authorize": auth.Motivo.CAS_RECUSOU,  # TGC morto: o CAS parou sem pedir TOTP
+    "login": auth.Motivo.PIN_RECUSADO,
+}
+
+
 def stub(monkeypatch, **effects):
-    """Substitui cmd_login/cmd_authorize/cmd_session por falsos programáveis."""
+    """Substitui os passos do núcleo (login/authorize/troca) por falsos programáveis.
+
+    Cada efeito: 0 = sucesso, outro número = falha (FalhaSessao com o motivo de FAIL),
+    ou uma função (sem argumentos) que roda antes do sucesso.
+    """
     calls = []
 
-    def make(name):
+    def make(name, success):
         outcomes = effects.get(name, [0])
         if not isinstance(outcomes, list):
             outcomes = [outcomes]
 
-        def fake(args):
+        def fake(*args, **kwargs):
             calls.append(name)
             outcome = outcomes.pop(0) if outcomes else 0
             if callable(outcome):
-                return outcome(args)
-            return outcome
+                outcome = outcome()
+            if outcome:
+                raise auth.FalhaSessao(FAIL[name], f"{name} falhou")
+            return success()
 
         return fake
 
-    for name in ("cmd_login", "cmd_authorize", "cmd_session"):
-        monkeypatch.setattr(poc, name, make(name))
+    def session_ok():
+        return auth.Sessao("P", "Papel", "N", "C", poc_api_seconds(), None)
+
+    monkeypatch.setattr(auth, "login", make("login", lambda: auth.Login("T", "F", True, None, None, 1, False)))
+    monkeypatch.setattr(auth, "authorize", make("authorize", lambda: auth.Autorizacao({"access_token": "AT-n"}, True)))
+    monkeypatch.setattr(auth, "complete_session", make("session", session_ok))
     monkeypatch.setattr(
-        poc, "diagnose",
-        lambda: {"token": "T (série 1)", "pin": "ok (no cofre)", "totp": "ok (no cofre)"},
+        auth, "diagnose",
+        lambda module=None: auth.Diagnostico.de_dict(
+            {"token": "T (série 1)", "pin": "ok (no cofre)", "totp": "ok (no cofre)"}),
     )
     import gerid_adapter.pin as pin_mod
 
@@ -56,11 +75,15 @@ def stub(monkeypatch, **effects):
     return calls
 
 
+def poc_api_seconds():
+    return 3600
+
+
 def test_expired_server_session_refreshes_despite_valid_exp(monkeypatch, tmp_path, capsys):
     (tmp_path / "ifs_auth.jwt").write_text(jwt(3600))
     (tmp_path / "oauth-fragment.txt").write_text("access_token=AT-1&expires_in=600")
 
-    def session_ok(args):
+    def session_ok():
         (tmp_path / "ifs_auth.jwt").write_text(jwt(7200))
         return 0
 
@@ -73,7 +96,7 @@ def test_expired_server_session_refreshes_despite_valid_exp(monkeypatch, tmp_pat
         def alive(self):
             return False
 
-    stub(monkeypatch, cmd_session=session_ok)
+    stub(monkeypatch, session=session_ok)
     monkeypatch.setattr(api_mod, "PortalApi", DeadApi)
     assert poc.ensure_session(argparse.Namespace(dir=str(tmp_path))) == 0
     assert "vencido no servidor" in capsys.readouterr().out
@@ -90,71 +113,71 @@ def test_expired_token_renews_only_tokens(monkeypatch, tmp_path):
     (tmp_path / "ifs_auth.jwt").write_text(jwt(-10))
     (tmp_path / "oauth-fragment.txt").write_text("access_token=AT-1&expires_in=600")
 
-    def session_ok(args):
+    def session_ok():
         (tmp_path / "ifs_auth.jwt").write_text(jwt(3600))
         return 0
 
-    calls = stub(monkeypatch, cmd_session=session_ok)
+    calls = stub(monkeypatch, session=session_ok)
     assert poc.ensure_session(argparse.Namespace(dir=str(tmp_path))) == 0
-    assert calls == ["cmd_session"]
+    assert calls == ["session"]
 
 
 def test_dead_access_token_falls_back_to_authorize(monkeypatch, tmp_path):
     (tmp_path / "ifs_auth.jwt").write_text(jwt(-10))
     (tmp_path / "oauth-fragment.txt").write_text("access_token=AT-velho&expires_in=600")
 
-    def authorize_ok(args):
+    def authorize_ok():
         (tmp_path / "oauth-fragment.txt").write_text("access_token=AT-novo&expires_in=600")
         return 0
 
-    def session_ok(args):
+    def session_ok():
         (tmp_path / "ifs_auth.jwt").write_text(jwt(3600))
         return 0
 
-    calls = stub(monkeypatch, cmd_session=[1, session_ok], cmd_authorize=authorize_ok)
+    calls = stub(monkeypatch, session=[1, session_ok], authorize=authorize_ok)
     assert poc.ensure_session(argparse.Namespace(dir=str(tmp_path))) == 0
-    assert calls == ["cmd_session", "cmd_authorize", "cmd_session"]
+    assert calls == ["session", "authorize", "session"]
 
 
 def test_dead_tgc_falls_back_to_full_login(monkeypatch, tmp_path):
     (tmp_path / "ifs_auth.jwt").write_text(jwt(-10))
     (tmp_path / "oauth-fragment.txt").write_text("access_token=AT-velho&expires_in=600")
 
-    def authorize_ok(args):
+    def authorize_ok():
         (tmp_path / "oauth-fragment.txt").write_text("access_token=AT-novo&expires_in=600")
         return 0
 
-    def session_ok(args):
+    def session_ok():
         (tmp_path / "ifs_auth.jwt").write_text(jwt(3600))
         return 0
 
     calls = stub(
-        monkeypatch, cmd_session=[1, session_ok], cmd_authorize=[0, authorize_ok], cmd_login=0
+        monkeypatch, session=[1, session_ok], authorize=[1, authorize_ok], login=0
     )
     assert poc.ensure_session(argparse.Namespace(dir=str(tmp_path))) == 0
-    assert calls == ["cmd_session", "cmd_authorize", "cmd_login", "cmd_authorize", "cmd_session"]
+    assert calls == ["session", "authorize", "login", "authorize", "session"]
 
 
 def test_login_failure_stops(monkeypatch, tmp_path):
     (tmp_path / "ifs_auth.jwt").write_text(jwt(-10))
     (tmp_path / "oauth-fragment.txt").write_text("access_token=AT-velho&expires_in=600")
-    calls = stub(monkeypatch, cmd_session=1, cmd_authorize=0, cmd_login=2)
+    calls = stub(monkeypatch, session=1, authorize=1, login=1)
     assert poc.ensure_session(argparse.Namespace(dir=str(tmp_path))) == 1
-    assert calls == ["cmd_session", "cmd_authorize", "cmd_login"]
+    assert calls == ["session", "authorize", "login"]
 
 
 def test_missing_everything_goes_to_full_login(monkeypatch, tmp_path):
-    def authorize_ok(args):
+    def authorize_ok():
         (tmp_path / "oauth-fragment.txt").write_text("access_token=AT-novo&expires_in=600")
         return 0
 
-    def session_ok(args):
+    def session_ok():
         (tmp_path / "ifs_auth.jwt").write_text(jwt(3600))
         return 0
 
-    calls = stub(monkeypatch, cmd_session=session_ok, cmd_authorize=[1, authorize_ok], cmd_login=0)
+    calls = stub(monkeypatch, session=session_ok, authorize=[1, authorize_ok], login=0)
     assert poc.ensure_session(argparse.Namespace(dir=str(tmp_path))) == 0
-    assert "cmd_login" in calls
+    assert "login" in calls
 
 
 def test_login_preflight_blocks_dead_port(monkeypatch):
@@ -164,28 +187,26 @@ def test_login_preflight_blocks_dead_port(monkeypatch):
         raise AssertionError("não deveria tocar no token sem rota")
 
     monkeypatch.setattr(net_mod, "tcp_probe", lambda *a, **k: (False, "TimeoutError após 4.0s"))
-    monkeypatch.setattr(poc, "Token", explode)
+    monkeypatch.setattr("gerid_adapter.token.Token", explode)
+    monkeypatch.delenv("GERID_TUNNEL", raising=False)
     assert poc.cmd_login(argparse.Namespace(module=None, path="/cas/login")) == 3
 
 
-def test_watch_runs_chain_when_port_returns(monkeypatch):
+def test_watch_runs_chain_when_port_returns(monkeypatch, tmp_path):
     import gerid_adapter.net as net_mod
 
-    calls = []
+    calls = stub(monkeypatch)
     monkeypatch.setattr(net_mod, "wait_for_port", lambda **k: True)
-    monkeypatch.setattr(poc, "cmd_login", lambda a: calls.append("login") or 0)
-    monkeypatch.setattr(poc, "_try_authorize", lambda d: calls.append("authorize") or True)
-    args = argparse.Namespace(module=None, timeout=60, interval=5)
+    args = argparse.Namespace(module=None, timeout=60, interval=5, dir=str(tmp_path))
     assert poc.cmd_watch(args) == 0
-    assert calls == ["login", "authorize"]
+    assert calls == ["login", "authorize", "session"]
 
 
 def test_watch_gives_up_and_touches_nothing(monkeypatch):
     import gerid_adapter.net as net_mod
 
-    calls = []
+    calls = stub(monkeypatch)
     monkeypatch.setattr(net_mod, "wait_for_port", lambda **k: False)
-    monkeypatch.setattr(poc, "cmd_login", lambda a: calls.append("login") or 0)
     args = argparse.Namespace(module=None, timeout=60, interval=5)
     assert poc.cmd_watch(args) == 3
     assert calls == []
@@ -193,10 +214,28 @@ def test_watch_gives_up_and_touches_nothing(monkeypatch):
 
 def test_artifact_freshness(tmp_path):
     target = tmp_path / "x.txt"
-    assert poc._artifact_fresh(target, 600) is False
+    assert auth.artifact_fresh(target, 600) is False
     target.write_text("x")
-    assert poc._artifact_fresh(target, 600) is True
-    assert poc._artifact_fresh(target, 0) is False
+    assert auth.artifact_fresh(target, 600) is True
+    assert auth.artifact_fresh(target, 0) is False
+
+
+def fake_cas(monkeypatch, answer):
+    """CasHttp falso: devolve `answer` (ou levanta, se for exceção) e registra (url, cookies)."""
+    sent = []
+
+    class FakeCas:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def get(self, url, cookies=None, referer=None, headers=None):
+            sent.append((url, dict(cookies or {})))
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+    monkeypatch.setattr(auth, "CasHttp", FakeCas)
+    return sent
 
 
 class FakeHardware:
@@ -275,7 +314,7 @@ def test_diagnose_keyring_broken(monkeypatch):
 
 def test_ensure_stops_when_totp_missing(monkeypatch, tmp_path, capsys):
     (tmp_path / "ifs_auth.jwt").write_text(jwt(-10))
-    calls = stub(monkeypatch, cmd_session=1)
+    calls = stub(monkeypatch, session=1)
     fake_hardware(monkeypatch, FakeHardware(), totp=LookupError("sem totp"))
     assert poc.ensure_session(argparse.Namespace(dir=str(tmp_path))) == 1
     assert calls == []  # nem tenta authorize sem TOTP
@@ -285,13 +324,14 @@ def test_ensure_stops_when_totp_missing(monkeypatch, tmp_path, capsys):
 def test_ensure_reports_login_blockers(monkeypatch, tmp_path, capsys):
     (tmp_path / "ifs_auth.jwt").write_text(jwt(-10))
     (tmp_path / "oauth-fragment.txt").write_text("access_token=AT-velho&expires_in=600")
-    calls = stub(monkeypatch, cmd_session=1, cmd_authorize=0)
+    calls = stub(monkeypatch, session=1, authorize=1)
     monkeypatch.setattr(
-        poc, "diagnose",
-        lambda: {"token": "T (série 1)", "pin": "inseguro: PIN bloqueado", "totp": "ok (no cofre)"},
+        auth, "diagnose",
+        lambda module=None: auth.Diagnostico.de_dict(
+            {"token": "T (série 1)", "pin": "inseguro: PIN bloqueado", "totp": "ok (no cofre)"}),
     )
     assert poc.ensure_session(argparse.Namespace(dir=str(tmp_path))) == 1
-    assert "cmd_login" not in calls  # não tenta login com PIN bloqueado
+    assert "login" not in calls  # não tenta login com PIN bloqueado
     assert "Pré-verificação" in capsys.readouterr().out
 
 
@@ -299,16 +339,16 @@ def test_concurrent_renewals_log_in_once(monkeypatch, tmp_path):
     """Duas chamadas simultâneas (ex.: ferramentas MCP em paralelo): um login só."""
     import threading
 
-    def authorize_ok(args):
+    def authorize_ok():
         (tmp_path / "oauth-fragment.txt").write_text("access_token=AT-novo&expires_in=600")
         return 0
 
-    def slow_session(args):
+    def slow_session():
         time.sleep(0.2)  # janela em que, sem trava, a outra thread também logaria
         (tmp_path / "ifs_auth.jwt").write_text(jwt(3600))
         return 0
 
-    calls = stub(monkeypatch, cmd_session=slow_session, cmd_authorize=[1, authorize_ok], cmd_login=0)
+    calls = stub(monkeypatch, session=slow_session, authorize=[1, authorize_ok], login=0)
     results = []
     threads = [
         threading.Thread(target=lambda: results.append(poc.ensure_session(argparse.Namespace(dir=str(tmp_path)))))
@@ -319,7 +359,7 @@ def test_concurrent_renewals_log_in_once(monkeypatch, tmp_path):
     for thread in threads:
         thread.join()
     assert results == [0, 0]
-    assert calls.count("cmd_login") == 1
+    assert calls.count("login") == 1
 
 
 def test_session_lock_serializes_across_processes(tmp_path):
@@ -348,19 +388,7 @@ def test_end_session_logs_out_server_and_wipes_local_state(monkeypatch, tmp_path
     (tmp_path / "cookies.json").write_text(json.dumps({"TGC": "TGT-1"}))
     (tmp_path / "downloads").mkdir()
     (tmp_path / "downloads" / "p.pdf").write_bytes(b"%PDF")
-    sent = []
-
-    class Conn:
-        def close(self):
-            pass
-
-    monkeypatch.setattr(poc, "connect", lambda port=None, **k: (Conn(), None, 0))
-
-    def fake_get(connection, path, port=None, cookies=None):
-        sent.append((path, port, dict(cookies)))
-        return "HTTP/1.1 200 200", [], b"<h1>Sucesso ao se deslogar</h1>"  # linha de status real do CAS
-
-    monkeypatch.setattr(poc, "http_get", fake_get)
+    sent = fake_cas(monkeypatch, Response("", 200, [], b"<h1>Sucesso ao se deslogar</h1>", "HTTP/1.1 200 200"))
     import gerid_adapter.api as api_mod
 
     class Dead:
@@ -372,7 +400,7 @@ def test_end_session_logs_out_server_and_wipes_local_state(monkeypatch, tmp_path
 
     monkeypatch.setattr(api_mod, "PortalApi", Dead)
     result = poc.end_session(tmp_path)
-    assert sent == [("/cas/logout", poc.PORT, {"TGC": "TGT-1"})]
+    assert sent == [(f"https://{poc.HOST}:{poc.PORT}/cas/logout", {"TGC": "TGT-1"})]
     assert result["servidor"]["encerrada"] is True
     assert result["tokenAntigoAindaValidoNoServidor"] is False
     assert not list(tmp_path.glob("*.jwt")) and not (tmp_path / "cookies.json").exists()
@@ -387,23 +415,25 @@ def test_end_session_logs_out_server_and_wipes_local_state(monkeypatch, tmp_path
     ("HTTP/1.1 500 Erro", b"deslogar", False),
 ])
 def test_server_logout_reads_status_code(monkeypatch, status, body, ok):
-    class Conn:
-        def close(self):
-            pass
-
-    monkeypatch.setattr(poc, "connect", lambda port=None, **k: (Conn(), None, 0))
-    monkeypatch.setattr(poc, "http_get", lambda *a, **k: (status, [], body))
-    assert poc._server_logout({"TGC": "TGT-1"}) == (ok, status)
+    fake_cas(monkeypatch, Response("", int(status.split()[1]), [], body, status))
+    assert auth.logout({"TGC": "TGT-1"}) == (ok, status)
 
 
 def test_end_session_wipes_local_even_if_server_unreachable(monkeypatch, tmp_path):
     (tmp_path / "ifs_auth.jwt").write_text(jwt(3600))
     (tmp_path / "cookies.json").write_text(json.dumps({"TGC": "TGT-1"}))
 
-    def no_route(*args, **kwargs):
-        raise OSError("sem rota")
+    fake_cas(monkeypatch, OSError("sem rota"))
+    import gerid_adapter.api as api_mod
 
-    monkeypatch.setattr(poc, "connect", no_route)
+    class Unreachable:  # a prova de vida também não tem rede aqui
+        def __init__(self, token):
+            pass
+
+        def alive(self):
+            raise OSError("sem rota")
+
+    monkeypatch.setattr(api_mod, "PortalApi", Unreachable)
     result = poc.end_session(tmp_path)
     assert result["servidor"]["encerrada"] is False and "sem rota" in result["servidor"]["detalhe"]
     assert not (tmp_path / "ifs_auth.jwt").exists() and not (tmp_path / "cookies.json").exists()

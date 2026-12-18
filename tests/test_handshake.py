@@ -12,7 +12,7 @@ from cryptography.x509.oid import NameOID
 from tlslite import HandshakeSettings, TLSConnection
 from tlslite.utils.keyfactory import parsePEMKey
 
-from gerid_adapter.poc import settings, tlslite_cert, to_tlslite_chain
+from gerid_adapter.http import tls_settings as settings, tlslite_cert, to_tlslite_chain
 from gerid_adapter.tlskey import Pkcs11RSAKey
 from tests.test_tlskey import FakeToken
 

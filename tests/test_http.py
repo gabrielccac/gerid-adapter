@@ -241,8 +241,11 @@ def server_identity():
     return _self_signed("localhost")
 
 
-def _serve(identity, payload, close_notify=True):
-    """Servidor TLS de uma conexão que responde `payload` cru; devolve (porta, thread, pedidos)."""
+def _serve(identity, payload, close_notify=True, req_cert=False, info=None):
+    """Servidor TLS de uma conexão que responde `payload` cru; devolve (porta, thread, pedidos).
+
+    `info` (dict), se passado, recebe o SNI e a cadeia do cliente vistos pelo servidor.
+    """
     cert, key = identity
     if socket.has_dualstack_ipv6():  # "localhost" pode resolver para ::1 antes de 127.0.0.1
         listener = socket.create_server(("::", 0), family=socket.AF_INET6, dualstack_ipv6=True)
@@ -259,7 +262,11 @@ def _serve(identity, payload, close_notify=True):
         settings.minVersion = settings.maxVersion = (3, 3)
         settings.keyExchangeNames = ["rsa"]
         try:
-            conn.handshakeServer(certChain=to_tlslite_chain([cert]), privateKey=key, settings=settings)
+            conn.handshakeServer(certChain=to_tlslite_chain([cert]), privateKey=key, settings=settings,
+                                 reqCert=req_cert)
+            if info is not None:
+                info["sni"] = conn.session.serverName
+                info["client_chain"] = conn.session.clientCertChain
             request = bytearray()
             while b"\r\n\r\n" not in request:
                 request += conn.read()
@@ -394,3 +401,105 @@ def test_verify_server_rejects_other_host(monkeypatch):
     monkeypatch.setattr(http, "_roots", lambda: Store([ca]))
     with pytest.raises(Exception):
         http.verify_server(_Conn([leaf]), "outro.teste")
+
+
+# --- túnel, certificado de cliente e cabeçalhos do CAS --------------------------
+
+
+@pytest.fixture
+def record_verify(monkeypatch):
+    seen = []
+    monkeypatch.setattr(http, "verify_server", lambda connection, host: seen.append(host) or "CERT")
+    return seen
+
+
+def test_tcp_target_defaults_and_tunnel(monkeypatch):
+    monkeypatch.delenv("GERID_TUNNEL", raising=False)
+    monkeypatch.delenv("GERID_TUNNEL_443", raising=False)
+    assert http.tcp_target(http.GERID_HOST, 8443) == (http.GERID_HOST, 8443)
+    monkeypatch.setenv("GERID_TUNNEL", "127.0.0.1:8444")
+    assert http.tcp_target(http.GERID_HOST, 8443) == ("127.0.0.1", 8444)
+    assert http.tcp_target(http.GERID_HOST, 443) == (http.GERID_HOST, 443)
+    monkeypatch.setenv("GERID_TUNNEL", "127.0.0.1")
+    assert http.tcp_target(http.GERID_HOST, 8443) == ("127.0.0.1", 8443)
+    monkeypatch.setenv("GERID_TUNNEL_443", "127.0.0.1:8445")
+    assert http.tcp_target(http.GERID_HOST, 443) == ("127.0.0.1", 8445)
+    # O túnel é só do GERID: a API do portal (outro host) nunca é desviada.
+    assert http.tcp_target("atendimento.inss.gov.br", 443) == ("atendimento.inss.gov.br", 443)
+
+
+def test_tunnel_diverts_only_tcp_and_sends_client_cert_on_8443(server_identity, record_verify, monkeypatch):
+    """GERID_TUNNEL: TCP no túnel local; SNI, Host e verificação com o nome real; mTLS na 8443."""
+    client_cert, client_key = _self_signed("titular")
+    info = {}
+    payload = b"HTTP/1.1 302 Found\r\nLocation: /x\r\nSet-Cookie: TGC=abc; Path=/\r\nContent-Length: 0\r\n\r\n"
+    port, thread, seen = _serve(server_identity, payload, req_cert=True, info=info)
+    monkeypatch.setenv("GERID_TUNNEL", f"localhost:{port}")
+    transport = http.CasHttp(client_chain=to_tlslite_chain([client_cert]), client_key=client_key)
+    response = transport.get(f"https://{http.GERID_HOST}:8443/cas/login")
+    thread.join(timeout=10)
+    assert response.status == 302 and response.cookies() == {"TGC": "abc"}
+    assert response.status_line == "HTTP/1.1 302 Found"
+    assert info["sni"] == http.GERID_HOST
+    assert record_verify == [http.GERID_HOST]
+    assert seen[0].split(b"\r\n")[1] == f"Host: {http.GERID_HOST}:8443".encode()
+    assert info["client_chain"] is not None and info["client_chain"].getNumCerts() == 1
+    shake = response.handshake
+    assert shake.tcp_target == ("localhost", port) and shake.server_cert == "CERT"
+    assert shake.version and shake.cipher and shake.elapsed >= 0
+
+
+def test_tunnel_443_never_sends_client_cert(server_identity, record_verify, monkeypatch):
+    client_cert, client_key = _self_signed("titular")
+    info = {}
+    port, thread, seen = _serve(server_identity, b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+                                req_cert=True, info=info)
+    monkeypatch.setenv("GERID_TUNNEL_443", f"localhost:{port}")
+    transport = http.CasHttp(client_chain=to_tlslite_chain([client_cert]), client_key=client_key)
+    assert transport.get(f"https://{http.GERID_HOST}/cas/oauth2.0/authorize?a=1").body == b"ok"
+    thread.join(timeout=10)
+    assert info["sni"] == http.GERID_HOST and not info["client_chain"]
+    assert seen[0].split(b"\r\n")[:2] == [b"GET /cas/oauth2.0/authorize?a=1 HTTP/1.1",
+                                            f"Host: {http.GERID_HOST}".encode()]
+
+
+class _Recorder(http.CasHttp):
+    """Só monta o pedido: mostra os bytes exatos que iriam ao servidor."""
+
+    def head(self, method, url, form=None, cookies=None, referer=None):
+        from urllib.parse import urlencode, urlsplit
+
+        parts = urlsplit(url)
+        port = parts.port or 443
+        host = parts.hostname if port == 443 else f"{parts.hostname}:{port}"
+        target = parts.path + (f"?{parts.query}" if parts.query else "")
+        body = urlencode(form).encode() if form is not None else b""
+        content_type = "application/x-www-form-urlencoded" if form is not None else None
+        return self._head(method, target, host, content_type, body, referer, cookies, None)
+
+
+def test_cas_get_headers_match_the_historic_login_flow():
+    lines = _Recorder().head("GET", f"https://{http.GERID_HOST}:8443/cas/logout", cookies={"TGC": "t", "X": "1"})
+    assert lines == [
+        "GET /cas/logout HTTP/1.1", f"Host: {http.GERID_HOST}:8443", "User-Agent: gerid-adapter-poc",
+        "Accept: text/html,*/*", "Cookie: TGC=t; X=1", "Connection: close",
+    ]
+    assert _Recorder().head("GET", f"https://{http.GERID_HOST}/a?b=1")[:2] == [
+        "GET /a?b=1 HTTP/1.1", f"Host: {http.GERID_HOST}"]
+
+
+def test_cas_post_headers_match_the_historic_totp_post():
+    lines = _Recorder().head("POST", f"https://{http.GERID_HOST}/cas/login", form={"token": "1", "e": "s"},
+                             cookies={"TGC": "t"}, referer="https://ref/")
+    assert lines == [
+        "POST /cas/login HTTP/1.1", f"Host: {http.GERID_HOST}", "User-Agent: gerid-adapter-poc",
+        "Accept: text/html,*/*", "Content-Type: application/x-www-form-urlencoded", "Content-Length: 11",
+        f"Origin: https://{http.GERID_HOST}", "Connection: close", "Referer: https://ref/", "Cookie: TGC=t",
+    ]
+
+
+def test_api_transport_headers_unchanged():
+    lines = TlsHttp()._head("GET", "/x", "h", None, b"", "https://r/", {"a": "1"}, {"Authorization": "B"})
+    assert lines == ["GET /x HTTP/1.1", "Host: h", "User-Agent: gerid-adapter",
+                     "Accept: text/html,application/json,*/*", "Connection: close",
+                     "Referer: https://r/", "Cookie: a=1", "Authorization: B"]

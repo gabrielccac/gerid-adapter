@@ -43,19 +43,21 @@ def test_verdicts(monkeypatch):
 
 
 def test_tcp_target_defaults_to_gerid(monkeypatch):
-    from gerid_adapter import poc as poc_mod
+    from gerid_adapter import http
 
     monkeypatch.delenv("GERID_TUNNEL", raising=False)
-    assert poc_mod._tcp_target(8443) == ("geridinss.dataprev.gov.br", 8443)
+    assert http.tcp_target(http.GERID_HOST, 8443) == ("geridinss.dataprev.gov.br", 8443)
 
 
 def test_tcp_target_supports_tunnel(monkeypatch):
-    from gerid_adapter import poc as poc_mod
+    from gerid_adapter import http
 
+    host = http.GERID_HOST
     monkeypatch.setenv("GERID_TUNNEL", "127.0.0.1:8444")
-    assert poc_mod._tcp_target(8443) == ("127.0.0.1", 8444)
-    assert poc_mod._tcp_target(443) == ("geridinss.dataprev.gov.br", 443)
+    monkeypatch.delenv("GERID_TUNNEL_443", raising=False)
+    assert http.tcp_target(host, 8443) == ("127.0.0.1", 8444)
+    assert http.tcp_target(host, 443) == ("geridinss.dataprev.gov.br", 443)
     monkeypatch.setenv("GERID_TUNNEL", "127.0.0.1")
-    assert poc_mod._tcp_target(8443) == ("127.0.0.1", 8443)
+    assert http.tcp_target(host, 8443) == ("127.0.0.1", 8443)
     monkeypatch.setenv("GERID_TUNNEL_443", "127.0.0.1:8445")
-    assert poc_mod._tcp_target(443) == ("127.0.0.1", 8445)
+    assert http.tcp_target(host, 443) == ("127.0.0.1", 8445)

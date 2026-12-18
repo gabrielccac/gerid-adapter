@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from gerid_adapter import auth
 from gerid_adapter import mcp_server as mcp
 from gerid_adapter import poc
 from gerid_adapter import recaptcha
@@ -168,9 +169,9 @@ NET_OK = {"tcp_443": "ok (0.05s)", "tcp_8443": "ok (0.05s)", "egress_ip": "1.2.3
 
 
 def test_mcp_diagnose_flags_missing_chrome(monkeypatch):
-    monkeypatch.setattr(poc, "diagnose", lambda: {
+    monkeypatch.setattr(auth, "diagnose", lambda module=None: auth.Diagnostico.de_dict({
         "token": "T (série 1)", "pin": "ok (no cofre)", "totp": "ok (no cofre)",
-        "navegador": "ausente (Google Chrome não encontrado). As consultas com captcha (notificações e busca) dependem dele"})
+        "navegador": "ausente (Google Chrome não encontrado). As consultas com captcha (notificações e busca) dependem dele"}))
     monkeypatch.setattr("gerid_adapter.net.gerid_status", lambda: NET_OK)
     result = mcp.do_diagnose()
     assert [item["item"] for item in result["problemas"]] == ["navegador do captcha"]
@@ -178,8 +179,8 @@ def test_mcp_diagnose_flags_missing_chrome(monkeypatch):
 
 
 def test_mcp_diagnose_chrome_ok_is_not_a_problem(monkeypatch):
-    monkeypatch.setattr(poc, "diagnose", lambda: {
-        "token": "T (série 1)", "pin": "ok (no cofre)", "totp": "ok (no cofre)", "navegador": "ok (/x/chrome)"})
+    monkeypatch.setattr(auth, "diagnose", lambda module=None: auth.Diagnostico.de_dict({
+        "token": "T (série 1)", "pin": "ok (no cofre)", "totp": "ok (no cofre)", "navegador": "ok (/x/chrome)"}))
     monkeypatch.setattr("gerid_adapter.net.gerid_status", lambda: NET_OK)
     result = mcp.do_diagnose()
     assert result["problemas"] == [] and result["navegador"] == "ok (/x/chrome)"

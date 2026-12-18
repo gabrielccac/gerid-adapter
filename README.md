@@ -34,7 +34,8 @@ consulte o INSS e a OAB sobre canais oficiais para entidades conveniadas.
 | `src/gerid_adapter/signers/` | Interface de assinador (`base.py`) e implementações: Windows/CNG (`windows.py`), arquivo A1 (`pfx.py`), escolha por `GERID_SIGNER` (`select.py`) |
 | `src/gerid_adapter/pin.py` | Segredos no cofre do sistema (`keyring`), nunca em arquivo |
 | `src/gerid_adapter/totp.py` | TOTP (RFC 6238) |
-| `src/gerid_adapter/poc.py` | CLI `gerid-poc` (`check`, `pin-set`, `login`, `totp-set`, `authorize`, `session`, `ensure`, `diagnose`, `watch`, `api`) |
+| `src/gerid_adapter/poc.py` | CLI `gerid-poc` (`check`, `pin-set`, `login`, `totp-set`, `authorize`, `session`, `ensure`, `diagnose`, `watch`, `api`): só argumentos e impressão |
+| `src/gerid_adapter/auth.py` | Núcleo da sessão, sem `print`: login A3, authorize (OAuth + TOTP), troca + papel, logout, cascata `ensure` com trava, diagnóstico estruturado e falhas com motivo (`Motivo`) |
 | `src/gerid_adapter/session.py` | Troca do `access_token` + papel e o estado do `localStorage` p/ transferir a sessão ao browser, tudo sem PIN |
 | `src/gerid_adapter/recaptcha.py` | Geração de `tokenReCAPTCHA` na página autenticada, com Chrome do sistema ou CloakBrowser |
 
@@ -200,6 +201,7 @@ prepara o CloakBrowser usado como opção de reserva.
 | `GERID_PKCS11_MODULE` | Fixa a(s) biblioteca(s) PKCS#11, separadas por `;` (padrão: detecção automática) |
 | `GERID_CERT_CPF` | CPF (11 dígitos) do titular do certificado a usar, quando o token tem mais de um titular |
 | `GERID_CERT_SERIAL` | Série (hex ou decimal) do certificado a usar, quando o token tem mais de um |
+| `GERID_DEBUG_PAGES=1` | Grava, na pasta de estado, o HTML e os cabeçalhos (cookies sem valor) de cada salto do CAS: `pos-login.html`, `authorize-N.html`, `authorize-Nb.html` e os `*.headers.txt`. Sem ela, só `cookies.json`, `oauth-fragment.txt` e os JWTs são gravados |
 | `GERID_SIGNER` | `pkcs11` (padrão) \| `windows` \| `pfx` \| `auto`: origem da chave (ver "Assinadores"; só `pkcs11` está ligado ao login por enquanto) |
 | `GERID_PFX_PATH` | Caminho do arquivo A1 quando `GERID_SIGNER=pfx` (a senha nunca vai em variável) |
 | `GERID_CAPTCHA_BUDGET` | Segundos até o MCP responder com um aviso em vez de estourar o tempo do cliente (padrão 50) |
@@ -210,10 +212,10 @@ prepara o CloakBrowser usado como opção de reserva.
 | `src/gerid_adapter/mcp_server.py` | Servidor MCP: 10 ferramentas sobre `session`+`api`+`docs`, com renovação e captcha automáticos |
 | `src/gerid_adapter/docs.py` | Leitura local dos PDFs baixados (texto via pypdf) em janelas paginadas |
 | `src/gerid_adapter/net.py` | Prova de conectividade (TCP 443/8443, IP de saída) e espera (`watch`) — sem tocar no token |
-| `src/gerid_adapter/http.py` | Transporte HTTP/1.1 do tlslite-ng, usado pelo `api.py` |
+| `src/gerid_adapter/http.py` | Único transporte HTTP/1.1 (tlslite-ng): API do portal (`TlsHttp`) e CAS (`CasHttp`), com túnel, certificado de cliente na 8443 e verificação do servidor antes de enviar dados |
 | `src/gerid_adapter/pages.py` | **Incompleto**: parte da consolidação interrompida; ninguém usa |
 | `tests/` | Chave do token com um token falso, handshake mTLS local, vetores do RFC 6238 e as chamadas do `api.py` |
-| `.local/` | Pasta de estado padrão (páginas, cookies e tokens). Fora do git, permissão 700; `GERID_STATE_DIR` troca |
+| `.local/` | Pasta de estado padrão (cookies, tokens e, com `GERID_DEBUG_PAGES=1`, páginas). Fora do git, permissão 700; `GERID_STATE_DIR` troca |
 
 ## Assinadores (origem da chave do mTLS)
 
