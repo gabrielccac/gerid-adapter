@@ -838,30 +838,46 @@ def full_login(state_dir=None, module=None, on_event=None):
     return Resultado(Acao.LOGIN_COMPLETO, session.segundos)
 
 
-def ensure(state_dir=None, module=None, on_event=None):
+def ensure(state_dir=None, module=None, on_event=None, *, verificar=False, forcar=False, recusado=None):
     """Garante sessão válida, renovando sozinho só o que expirou (sem digitar nada).
 
-    Cascata: ifs_auth válido e vivo → reusar; access_token fresco → só troca+papel;
+    Cascata: ifs_auth no prazo → reusar; access_token fresco → só troca+papel;
     TGC válido → authorize; senão login completo. Precisa do token A3 plugado e
     dos segredos no cofre só nos níveis que chegarem até eles. Um TOTP por chamada,
     no máximo: depois que o authorize enviou um código, a cascata não tenta outro.
+
+    - Padrão: ifs_auth dentro do prazo (margem `REUSE_MARGIN`) é reusado sem rede.
+      Se o servidor o tiver derrubado, a chamada real à API recebe 401 e quem chama
+      renova com ``forcar`` (ver `repetir_apos_401`).
+    - ``verificar=True``: prova de vida no servidor mesmo dentro do prazo (o usuário
+      pediu a verificação: `gerid-poc ensure`, `gerid_ensure_session`).
+    - ``forcar=True``: a API acabou de recusar o token (401): pula o degrau "reusar".
+      Com ``recusado`` (o ifs_auth recusado), se outra thread/processo já gravou um
+      token diferente enquanto esta esperava a trava, ele é reusado em vez de renovar
+      de novo.
     """
     folder = paths.state_dir(state_dir)
     with session_lock(folder):
-        return _ensure_locked(folder, module, on_event)
+        return _ensure_locked(folder, module, on_event, verificar=verificar, forcar=forcar, recusado=recusado)
 
 
-def _ensure_locked(folder, module, on_event):
+def _ensure_locked(folder, module, on_event, verificar=False, forcar=False, recusado=None):
     left = _ifs_seconds_left(folder)
     if left > REUSE_MARGIN:
         token_text = (folder / "ifs_auth.jwt").read_text(encoding="utf-8").strip()
-        try:
-            live = api_mod.PortalApi(token_text).alive()
-        except Exception:
-            live = False
-        if live:
+        if forcar and (recusado is None or token_text == recusado):
+            _emit(on_event, "aviso", "Token recusado pelo servidor (401) apesar do prazo; renovando...")
+        elif forcar or not verificar:
+            # Sem verificação: confia no prazo. Forçado com token já trocado: outra thread renovou.
             return Resultado(Acao.REUSADA, left)
-        _emit(on_event, "aviso", "Token vencido no servidor apesar do prazo; renovando...")
+        else:
+            try:
+                live = api_mod.PortalApi(token_text).alive()
+            except Exception:
+                live = False
+            if live:
+                return Resultado(Acao.REUSADA, left)
+            _emit(on_event, "aviso", "Token vencido no servidor apesar do prazo; renovando...")
     if artifact_fresh(folder / "oauth-fragment.txt", FRAGMENT_TTL):
         try:
             return Resultado(Acao.TROCA, complete_session(folder, on_event=on_event).segundos)
@@ -879,6 +895,24 @@ def _ensure_locked(folder, module, on_event):
         return Resultado(Acao.AUTHORIZE, complete_session(folder, authorized.fragmento, on_event=on_event).segundos)
     _require_login_ready(module)
     return Resultado(Acao.LOGIN_COMPLETO, _login_chain(folder, module, on_event).segundos)
+
+
+def repetir_apos_401(chamada, renovar):
+    """Roda `chamada()`; se a API recusar o token (401), `renovar()` e repete UMA vez.
+
+    É o ponto único da renovação no 401: o caminho normal confia no prazo do
+    ifs_auth (sem prova de vida) e só renova quando a chamada real é recusada.
+    Use SÓ com leituras/idempotentes: as rotas que criam protocolo ou incluem
+    procurador (`requerimentos.motor`) nunca passam por aqui. Um segundo 401
+    (e qualquer outro erro, inclusive o 406 de excesso de chamadas) sobe como está.
+    """
+    try:
+        return chamada()
+    except api_mod.ApiError as error:
+        if getattr(error, "status", None) != 401:
+            raise
+    renovar()
+    return chamada()
 
 
 def end_session(state_dir=None):

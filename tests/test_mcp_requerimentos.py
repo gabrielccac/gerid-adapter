@@ -456,7 +456,7 @@ def test_fluxo_pelas_ferramentas_sem_captcha_nem_repeticao(caso, monkeypatch):
     c = caso("TAA")
     ensures = []
     monkeypatch.setattr(mcp_server, "_state_dir", lambda: c.sessao)
-    monkeypatch.setattr(mcp_server, "do_ensure", lambda pasta=None: ensures.append(pasta) or {"ok": True})
+    monkeypatch.setattr(mcp_server, "do_ensure", lambda pasta=None, **_opcoes: ensures.append(pasta) or {"ok": True})
     monkeypatch.setattr(mcp_server, "_mint", lambda *a, **k: pytest.fail("captcha nas rotas de cadastro"))
     monkeypatch.setattr(mcp_server, "_with_fresh_captcha", lambda *a, **k: pytest.fail("fila do captcha"))
     monkeypatch.setattr("gerid_adapter.api.load_token", lambda _caminho: TOKEN)

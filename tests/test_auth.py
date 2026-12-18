@@ -377,7 +377,7 @@ def test_cascade_server_dead_session_is_renewed(steps, tmp_path):
     (tmp_path / "ifs_auth.jwt").write_text(jwt(3600))
     (tmp_path / "oauth-fragment.txt").write_text("access_token=AT-1")
     events = []
-    assert auth.ensure(tmp_path, on_event=events.append).acao is Acao.TROCA
+    assert auth.ensure(tmp_path, on_event=events.append, verificar=True).acao is Acao.TROCA
     assert "vencido no servidor" in events[0].mensagem
 
 

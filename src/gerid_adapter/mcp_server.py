@@ -94,11 +94,18 @@ def _mint(state_dir, backend=None):
     return recaptcha_mod.mint(state, backend_name=name, headless=(name != "cdp-headed"))
 
 
-def do_ensure(state_dir=None):
-    """Garante sessão válida (renova sozinho o que expirou). O núcleo não escreve no stdout."""
+def do_ensure(state_dir=None, verificar=False, forcar=False, recusado=None):
+    """Garante sessão válida (renova sozinho o que expirou). O núcleo não escreve no stdout.
+
+    Padrão (antes de cada ferramenta): confia no prazo do ifs_auth, sem prova de vida.
+    ``verificar=True`` (ferramenta `gerid_ensure_session`): prova de vida no servidor.
+    ``forcar``/``recusado``: a API recusou o token (401); ver `auth.ensure`.
+    """
     state_dir = Path(state_dir or _state_dir())
+    options = {key: value for key, value in (("verificar", verificar), ("forcar", forcar), ("recusado", recusado))
+               if value}
     try:
-        result = auth.ensure(state_dir)
+        result = auth.ensure(state_dir, **options)
     except auth.FalhaSessao as error:
         problems = do_diagnose()
         details = "; ".join(f"{item['item']}: {item['estado']}" for item in problems["problemas"])
@@ -110,6 +117,26 @@ def do_ensure(state_dir=None):
             + (f"; {details}" if details else "") + f"). {hint}"
         ) from error
     return {"ok": True, "refreshed": result.renovada, "valid_minutes": result.minutos}
+
+
+def _com_portal(call, portal=None, state_dir=None):
+    """Ponto único das ferramentas de leitura: sessão pelo prazo, chamada, e renovação no 401.
+
+    Garante a sessão sem prova de vida e roda ``call(portal)``. Se a API recusar o
+    token (401) apesar do prazo, força a renovação e repete UMA vez com o token novo
+    (ver `auth.repetir_apos_401`). Só para leituras: nada aqui cria nada no INSS.
+    """
+    do_ensure(state_dir)
+    used = {}
+
+    def attempt():
+        api = used["api"] = portal or _portal()
+        return call(api)
+
+    def renew():
+        do_ensure(state_dir, forcar=True, recusado=getattr(used.get("api"), "token", None))
+
+    return auth.repetir_apos_401(attempt, renew)
 
 
 def do_end_session(state_dir=None):
@@ -203,33 +230,37 @@ def do_notifications(first=0, calls=None):
     """Notificações da conta PAT (minta captcha e chama a API)."""
     portal, captcha = calls or (None, None)
     state_dir = _state_dir()
-    do_ensure(state_dir)
-    portal = portal or _portal()
-    if captcha is not None:
-        return portal.notifications(captcha, first=first)
-    return _with_fresh_captcha(lambda token: portal.notifications(token, first=first), state_dir)
+
+    def call(api):
+        if captcha is not None:
+            return api.notifications(captcha, first=first)
+        return _with_fresh_captcha(lambda token: api.notifications(token, first=first), state_dir)
+
+    return _com_portal(call, portal, state_dir)
 
 
 def do_search_tasks(calls=None, **options):
     """Busca paginada de tarefas (minta captcha e chama a API)."""
     portal, captcha = calls or (None, None)
     state_dir = _state_dir()
-    do_ensure(state_dir)
-    portal = portal or _portal()
     page = options.pop("page", 1)
     page_size = options.pop("page_size", 20)
-    if captcha is not None:
-        return portal.search_tasks(captcha, page=page, page_size=page_size, **options)
 
-    def factory(token):
-        try:
-            return portal.search_tasks(token, page=page, page_size=page_size, **options)
-        except CaptchaChallenge as challenge:
-            # Nota do token ficou baixa: o portal pediu o desafio de imagem.
-            # Resolve por OCR (sem navegador); se falhar, a fila tenta outro backend.
-            return _solve_challenge(portal, challenge, page, page_size, **options)
+    def call(api):
+        if captcha is not None:
+            return api.search_tasks(captcha, page=page, page_size=page_size, **options)
 
-    return _with_fresh_captcha(factory, state_dir)
+        def factory(token):
+            try:
+                return api.search_tasks(token, page=page, page_size=page_size, **options)
+            except CaptchaChallenge as challenge:
+                # Nota do token ficou baixa: o portal pediu o desafio de imagem.
+                # Resolve por OCR (sem navegador); se falhar, a fila tenta outro backend.
+                return _solve_challenge(api, challenge, page, page_size, **options)
+
+        return _with_fresh_captcha(factory, state_dir)
+
+    return _com_portal(call, portal, state_dir)
 
 
 def _solve_challenge(portal, challenge, page, page_size, attempts=2, **options):
@@ -257,8 +288,7 @@ def _solve_challenge(portal, challenge, page, page_size, attempts=2, **options):
 
 def do_get_task(protocolo, portal=None, full=False):
     """Detalhes de uma tarefa: visão compacta (padrão) ou o JSON bruto do portal."""
-    do_ensure()
-    task = (portal or _portal()).get_task(protocolo)
+    task = _com_portal(lambda api: api.get_task(protocolo), portal)
     if task is None:
         raise LookupError(f"protocolo {protocolo} não encontrado")
     return task if full else compact_task(task)
@@ -410,8 +440,7 @@ def save_download(data, filename, fallback, directory=None):
 
 def do_get_attachment(protocolo, anexo_id, filename=None, portal=None, directory=None, max_chars=40_000):
     """Baixa um anexo, salva localmente e devolve metadados + 1ª janela do texto."""
-    do_ensure()
-    payload = (portal or _portal()).attachment(protocolo, anexo_id)
+    payload = _com_portal(lambda api: api.attachment(protocolo, anexo_id), portal)
     if payload is None:
         raise LookupError(f"anexo {anexo_id} não encontrado no protocolo {protocolo}")
     content = docs.decode_download(payload["base64"])
@@ -444,8 +473,7 @@ def do_get_process(protocolo, filename=None, portal=None, directory=None, max_ch
             return {"protocolo": int(protocolo), "reutilizado": True, "baixadoHaMinutos": int(age // 60),
                     "path": str(canonical), "filename": canonical.name, "savedAs": canonical.name, "bytes": len(content),
                     **docs.slice_text(docs.cached_analysis(canonical, content), 0, max_chars)}
-    do_ensure()
-    payload = (portal or _portal()).process(protocolo)
+    payload = _com_portal(lambda api: api.process(protocolo), portal)
     if payload is None or not payload.get("relatorio"):
         raise LookupError(f"relatório do processo {protocolo} não disponível (protocolo inexistente ou sem acesso)")
     content = docs.decode_download(payload["relatorio"])
@@ -564,7 +592,8 @@ async def diagnose_tool() -> dict[str, Any]:
     annotations=SESSION,
 )
 async def ensure_session_tool() -> dict[str, Any]:
-    return await _call(lambda: do_ensure(), "gerid_ensure_session")
+    # Pedido explícito do usuário: aqui a prova de vida no servidor continua.
+    return await _call(lambda: do_ensure(verificar=True), "gerid_ensure_session")
 
 
 @server.tool(
@@ -691,7 +720,8 @@ async def list_downloads_tool() -> dict[str, Any]:
 
 
 # Requerimentos (preparar → revisão humana → protocolar): ferramentas em `mcp_requerimentos`.
-mcp_requerimentos.registrar(server, _call, ensure=lambda pasta: do_ensure(pasta), state_dir=lambda: _state_dir())
+# Aqui a sessão é provada no servidor antes (como nas CLIs): um 401 na criação não é repetido.
+mcp_requerimentos.registrar(server, _call, ensure=lambda pasta: do_ensure(pasta, verificar=True), state_dir=lambda: _state_dir())
 
 
 def main(argv=None):

@@ -102,7 +102,10 @@ def resultado_de_erro(exc):
             for error in exc.errors(include_input=False, include_url=False)
         ]}
     if isinstance(exc, ErroPortal):
-        return {"estado": "falha_portal", "etapa": exc.etapa, "http_status": exc.status}
+        resultado = {"estado": "falha_portal", "etapa": exc.etapa, "http_status": exc.status}
+        if exc.status == 406:
+            resultado["acao"] = "O portal bloqueou por excesso de chamadas; aguarde alguns minutos antes de repetir."
+        return resultado
     if isinstance(exc, (OSError, ValueError, RuntimeError, sqlite3.Error, KeyError, TypeError)):
         return {"estado": "falha_local_ou_contrato", "acao": "Confira o arquivo e a versão do portal."}
     return None
