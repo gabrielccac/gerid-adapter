@@ -10,6 +10,7 @@ Duas partes:
 """
 
 import hashlib
+import os
 import subprocess
 import sys
 import warnings
@@ -190,8 +191,10 @@ def test_fora_do_windows_instanciar_da_erro_claro(monkeypatch):
 
 # --- Windows de verdade ------------------------------------------------------------
 
-POWERSHELL_CREATE = r"""
-$ErrorActionPreference = 'Stop'
+# O provedor Cert: e New-SelfSignedCertificate vêm destes módulos; importá-los explicitamente evita
+# depender do autoload (que falha no runner do GitHub quando o PSModulePath é o do PowerShell 7).
+POWERSHELL_PRELUDE = "$ErrorActionPreference = 'Stop'; Import-Module Microsoft.PowerShell.Security; Import-Module PKI\n"
+POWERSHELL_CREATE = POWERSHELL_PRELUDE + r"""
 $c = New-SelfSignedCertificate -Subject 'CN=GERID TESTE AUTOMATIZADO:12345678901' `
   -CertStoreLocation Cert:\CurrentUser\My -Provider 'Microsoft Software Key Storage Provider' `
   -KeyAlgorithm RSA -KeyLength 2048 -KeyUsage DigitalSignature -KeyExportPolicy NonExportable `
@@ -199,17 +202,18 @@ $c = New-SelfSignedCertificate -Subject 'CN=GERID TESTE AUTOMATIZADO:12345678901
 Write-Output $c.Thumbprint
 Write-Output $c.SerialNumber
 """
-POWERSHELL_DELETE = r"""
-$ErrorActionPreference = 'Stop'
+POWERSHELL_DELETE = POWERSHELL_PRELUDE + r"""
 $p = 'Cert:\CurrentUser\My\{thumb}'
 if (Test-Path $p) {{ Remove-Item -Path $p -DeleteKey }}
 """
 
 
 def _powershell(script):
+    # Sem o PSModulePath herdado (o do PowerShell 7 esconde os módulos do Windows PowerShell 5.1).
+    env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
     return subprocess.run(
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
-        capture_output=True, text=True, timeout=120,
+        capture_output=True, text=True, timeout=120, env=env,
     )
 
 
