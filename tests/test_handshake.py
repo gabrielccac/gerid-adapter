@@ -35,37 +35,54 @@ def self_signed(name):
     return cert, parsePEMKey(pem, private=True)
 
 
-def test_mutual_tls_with_token_key():
-    server_cert, server_key = self_signed("servidor")
-    client_cert, client_soft_key = self_signed("titular")
-    client_key = Pkcs11RSAKey(FakeToken(client_soft_key), "handle", client_cert.public_key().public_numbers())
+def mutual_tls(client_chain, client_key):
+    """Servidor local (TLS 1.2, troca RSA, pede certificado do cliente) e cliente com `client_key`.
 
+    Devolve o certificado de cliente que o servidor recebeu (tlslite X509CertChain)."""
+    server_cert, server_key = self_signed("servidor")
     server_sock, client_sock = socket.socketpair()
     seen = {}
 
     def serve():
-        conn = TLSConnection(server_sock)
-        server_settings = HandshakeSettings()
-        server_settings.minVersion = server_settings.maxVersion = (3, 3)
-        server_settings.keyExchangeNames = ["rsa"]  # igual ao GERID: TLS_RSA_WITH_AES_256_GCM_SHA384
-        conn.handshakeServer(
-            certChain=to_tlslite_chain([server_cert]),
-            privateKey=server_key,
-            reqCert=True,
-            settings=server_settings,
-        )
-        seen["client_chain"] = conn.session.clientCertChain
-        conn.write(conn.read())
-        conn.close()
+        try:
+            conn = TLSConnection(server_sock)
+            server_settings = HandshakeSettings()
+            server_settings.minVersion = server_settings.maxVersion = (3, 3)
+            server_settings.keyExchangeNames = ["rsa"]  # igual ao GERID: TLS_RSA_WITH_AES_256_GCM_SHA384
+            conn.handshakeServer(
+                certChain=to_tlslite_chain([server_cert]),
+                privateKey=server_key,
+                reqCert=True,
+                settings=server_settings,
+            )
+            seen["client_chain"] = conn.session.clientCertChain
+            seen["version"] = conn.version
+            conn.write(conn.read())
+            conn.close()
+        except Exception as error:  # o cliente falha junto; o erro do servidor aparece no assert
+            seen["error"] = error
+            server_sock.close()
 
     thread = threading.Thread(target=serve)
     thread.start()
-    client = TLSConnection(client_sock)
-    client.handshakeClientCert(to_tlslite_chain([client_cert]), client_key, settings=settings())
-    client.write(b"ping")
-    assert bytes(client.read()) == b"ping"
-    client.close()
-    thread.join(timeout=10)
+    try:
+        client = TLSConnection(client_sock)
+        client.handshakeClientCert(to_tlslite_chain(client_chain), client_key, settings=settings())
+        client.write(b"ping")
+        assert bytes(client.read()) == b"ping"
+        client.close()
+    finally:
+        thread.join(timeout=10)
+    assert "error" not in seen, seen.get("error")
+    assert seen["version"] == (3, 3)
+    return seen["client_chain"]
+
+
+def test_mutual_tls_with_token_key():
+    client_cert, client_soft_key = self_signed("titular")
+    client_key = Pkcs11RSAKey(FakeToken(client_soft_key), "handle", client_cert.public_key().public_numbers())
+
+    received = mutual_tls([client_cert], client_key)
 
     assert client_key.signatures == 1
-    assert seen["client_chain"].getFingerprint() == tlslite_cert(client_cert).getFingerprint()
+    assert received.getFingerprint() == tlslite_cert(client_cert).getFingerprint()
