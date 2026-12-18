@@ -17,7 +17,6 @@ fora da tela (cdp-headed) e o cloak de reserva (ver `recaptcha`).
 import argparse
 import asyncio
 import base64
-import binascii
 import html
 import json
 import os

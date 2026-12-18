@@ -58,7 +58,7 @@ def test_interval_is_shared_between_threads():
         thread.join()
     slots.sort()
     assert slots[0] == 100.0
-    assert all(b - a == pytest.approx(0.6) for a, b in zip(slots, slots[1:]))
+    assert all(b - a == pytest.approx(0.6) for a, b in zip(slots, slots[1:], strict=False))
     assert sorted(clock.slept) == [pytest.approx(0.6 * i) for i in range(1, 8)]
 
 

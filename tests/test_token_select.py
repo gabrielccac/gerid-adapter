@@ -360,7 +360,7 @@ class FakeSession:
         wanted = dict(template)
         self.calls.append(wanted[token.PyKCS11.CKA_CLASS])
         found = []
-        for index, (klass, ident, _) in enumerate(self.objects):
+        for index, (klass, _ident, _) in enumerate(self.objects):
             if klass != wanted[token.PyKCS11.CKA_CLASS]:
                 continue
             if klass == token.PyKCS11.CKO_PRIVATE_KEY and not self.private_visible:

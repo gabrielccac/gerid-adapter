@@ -36,4 +36,26 @@ captcha-ocr = ["ddddocr>=1.6,<2"]
 [dependency-groups]
 dev = [
     "pytest>=9.1.1",
+    "ruff>=0.17",
 ]
+
+[tool.ruff]
+target-version = "py312"
+# O código segue ~120 colunas; não há formatador (só `ruff check`, nunca `ruff format`).
+line-length = 120
+extend-exclude = [".local", "customers"]
+
+[tool.ruff.lint]
+# Erros reais primeiro: pyflakes (F), pycodestyle (E), bugbear (B) e pyupgrade (UP) para 3.12.
+# Sem isort (I): reordenaria imports e explodiria os imports agrupados em parênteses, sem achar bug.
+select = ["E", "F", "B", "UP"]
+ignore = [
+    "E501",  # ~60 linhas históricas passam de 120 colunas; não reformatamos para caber
+    "UP017", # datetime.UTC no lugar de timezone.utc: só troca de apelido
+    "UP031", # o % monta JavaScript com chaves ({}) em recaptcha._init_script; .format/f-string pioraria
+    "UP041", # TimeoutError no lugar de socket.timeout: só troca de apelido
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Testes: lambdas de ajuda (jwt falso) e pytest.raises(Exception) onde o tipo vem da biblioteca.
+"tests/**" = ["E731", "B017"]

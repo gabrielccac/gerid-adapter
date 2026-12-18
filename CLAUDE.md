@@ -133,8 +133,9 @@ preparados em clientes; `tests/test_caracterizacao_requerimentos.py` compara com
 ## Como trabalhar
 
 ```bash
-uv sync                 # inclui o grupo dev (pytest)
+uv sync                 # inclui o grupo dev (pytest, ruff)
 uv run pytest -q        # ~1 min; roda no CI em ubuntu, macOS e Windows
+uv run ruff check       # lint (sem verificação de formatação; não rode `ruff format`)
 ```
 
 - Nada pode ser testado contra o GERID/INSS real a partir de uma máquina de desenvolvimento.
