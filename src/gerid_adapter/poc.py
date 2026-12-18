@@ -329,20 +329,25 @@ def _captcha_call(args, client, operation):
                 return client.notifications(captcha, first=args.first), None
             return client.search_tasks(captcha, page=args.page, page_size=args.page_size), None
         except (api_mod.ApiError, OSError, RuntimeError) as error:
+            if getattr(error, "status", None) == 401:
+                raise  # token recusado: quem chama renova e repete (ver `auth.repetir_apos_401`)
             last = error
             if getattr(error, "status", None) != 400:
                 break
     return None, f"Falhou: {last}"
 
 
-def ensure_session(args, quiet=False):
+def ensure_session(args, quiet=False, verificar=True, forcar=False, recusado=None):
     """Garante sessão válida, renovando sozinho só o que expirou (sem digitar nada).
 
     Cascata (ver `auth.ensure`): ifs_auth válido → reusar; access_token fresco →
     só troca+papel; TGC válido → authorize; senão login completo. Devolve 0/1.
+    Por padrão faz a prova de vida do ifs_auth no servidor (`gerid-poc ensure` e as
+    CLIs de requerimentos); `gerid-poc api` passa ``verificar=False`` e renova no 401.
     """
     try:
-        result = auth.ensure(state_dir(getattr(args, "dir", None)), getattr(args, "module", None), on_event=show)
+        result = auth.ensure(state_dir(getattr(args, "dir", None)), getattr(args, "module", None), on_event=show,
+                             verificar=verificar, forcar=forcar, recusado=recusado)
     except FalhaSessao as error:
         if str(error).startswith("Pré-verificação"):
             _report(error.detalhes)
@@ -442,10 +447,11 @@ def cmd_api(args):
     folder = state_dir(getattr(args, "dir", None))
     if not getattr(args, "session_state", None):
         args.session_state = str(folder / "portal-session.json")
-    if not args.no_refresh and args.token is None:
-        state = argparse.Namespace(dir=str(folder), module=args.module)
-        if ensure_session(state, quiet=True):
-            return 1
+    refresh = not args.no_refresh and args.token is None
+    state = argparse.Namespace(dir=str(folder), module=args.module)
+    # Confia no prazo do ifs_auth (sem prova de vida); um 401 da chamada real renova e repete uma vez.
+    if refresh and ensure_session(state, quiet=True, verificar=False):
+        return 1
     token = api_mod.load_token(args.token or folder / "ifs_auth.jwt")
     remaining = api_mod.seconds_left(token)
     if remaining <= 0:
@@ -453,23 +459,34 @@ def cmd_api(args):
         return 1
     client = api_mod.PortalApi(token)
     print(f"Token: {client.claims.get('nome')} | CPF {client.claims.get('cpf')} | válido por mais {remaining // 60} min")
-    try:
+    if not (args.task or args.process or args.attachment or args.notifications or args.search):
+        print("Escolha uma operação: --task, --process, --attachment, --notifications ou --search.")
+        return 2
+    current = {"client": client}
+
+    def operation():
+        api = current["client"]
         if args.task:
-            result = client.get_task(args.task)
-        elif args.process:
-            result = client.process(args.process)
-        elif args.attachment:
-            result = client.attachment(*args.attachment)
-        elif args.notifications or args.search:
-            result, failure = _captcha_call(args, client, "notifications" if args.notifications else "search")
-            if failure:
-                print(failure)
-                return 1
-        else:
-            print("Escolha uma operação: --task, --process, --attachment, --notifications ou --search.")
-            return 2
+            return api.get_task(args.task), None
+        if args.process:
+            return api.process(args.process), None
+        if args.attachment:
+            return api.attachment(*args.attachment), None
+        return _captcha_call(args, api, "notifications" if args.notifications else "search")
+
+    def renew():
+        rejected = current["client"].token
+        if ensure_session(state, quiet=True, forcar=True, recusado=rejected):
+            raise RuntimeError("a API recusou o token (401) e a renovação falhou")
+        current["client"] = api_mod.PortalApi(api_mod.load_token(folder / "ifs_auth.jwt"))
+
+    try:
+        result, failure = auth.repetir_apos_401(operation, renew) if refresh else operation()
     except (api_mod.ApiError, ValueError, OSError, RuntimeError) as error:
         print(f"Falhou: {error}")
+        return 1
+    if failure:
+        print(failure)
         return 1
     if args.attachment:
         print(json.dumps(result, ensure_ascii=False, indent=2)[:4000] if result is not None else "(204: nada encontrado)")
