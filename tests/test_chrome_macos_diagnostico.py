@@ -118,12 +118,8 @@ def _base_cmd(chrome, port, profile, *, startup_window=True, extra=()):
 
 
 OPEN_VARIANTS = {
-    "open -n -g -j -a <app>": lambda b: ["-n", "-g", "-j", "-a", b],
-    "open -n -g -a <app>": lambda b: ["-n", "-g", "-a", b],
-    "open -n -g -j -F -a <app>": lambda b: ["-n", "-g", "-j", "-F", "-a", b],
-    "open -g -j -a <app> (sem -n)": lambda b: ["-g", "-j", "-a", b],
-    "open -n -g -j -a 'Google Chrome' (nome)": lambda b: ["-n", "-g", "-j", "-a", "Google Chrome"],
-    "open -n -g -j -b com.google.Chrome": lambda b: ["-n", "-g", "-j", "-b", "com.google.Chrome"],
+    "open -n -g -j -a <cópia sem quarentena>": lambda b: ["-n", "-g", "-j", "-a", b],
+    "open -n -g -a <cópia sem quarentena>": lambda b: ["-n", "-g", "-a", b],
 }
 
 
@@ -135,6 +131,22 @@ def chrome():
         pytest.skip("Google Chrome não instalado")
 
 
+@pytest.fixture(scope="module")
+def chrome_sem_quarentena(chrome):
+    """Cópia do Chrome.app sem ``com.apple.quarantine`` (``ditto --noqtn``), como num Mac já aprovado."""
+    bundle = recaptcha._app_bundle(chrome)
+    root = tempfile.mkdtemp(prefix="gerid-diag-app-")
+    copy = os.path.join(root, bundle.name)
+    started = time.monotonic()
+    done = _run(["ditto", "--noqtn", str(bundle), copy], timeout=300)
+    info = {"ditto": done, "s": round(time.monotonic() - started, 1), "xattr": _run(["xattr", "-l", copy])}
+    _report("cópia sem quarentena", info)
+    try:
+        yield copy
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
 def test_diagnostico_ambiente(chrome):
     bundle = str(recaptcha._app_bundle(chrome))
     _report("ambiente", {
@@ -144,38 +156,31 @@ def test_diagnostico_ambiente(chrome):
         "spctl": _run(["spctl", "-a", "-vv", bundle], timeout=30),
         "lsappinfo_front": _front_app(),
         "sw_vers": _run(["sw_vers"]),
-        "launchctl_managername": _run(["launchctl", "managername"]),
-        "whoami/console": [_run(["whoami"]).get("out"), _run(["stat", "-f", "%Su", "/dev/console"]).get("out")],
-        "ps": _chrome_ps(),
     })
 
 
 @pytest.mark.parametrize("variant", list(OPEN_VARIANTS))
-def test_diagnostico_open(chrome, local_page, variant):  # noqa: F811
+def test_diagnostico_open_sem_quarentena(chrome_sem_quarentena, local_page, variant):  # noqa: F811
     from playwright.sync_api import sync_playwright
 
-    bundle = str(recaptcha._app_bundle(chrome))
+    binary = os.path.join(chrome_sem_quarentena, "Contents", "MacOS", "Google Chrome")
     profile = recaptcha._stage_fresh()
     port = recaptcha._free_port()
-    logs = tempfile.mkdtemp(prefix="gerid-diag-")
-    out_path, err_path = os.path.join(logs, "out.txt"), os.path.join(logs, "err.txt")
-    cmd = _base_cmd(chrome, port, profile)
-    open_cmd = ["open", *OPEN_VARIANTS[variant](bundle), "--stdout", out_path, "--stderr", err_path,
-                "--args", *cmd[1:]]
+    cmd = _base_cmd(binary, port, profile)
+    open_cmd = ["open", *OPEN_VARIANTS[variant](chrome_sem_quarentena), "--args", *cmd[1:]]
     data = {"frente_antes": _front_app()}
     opener = subprocess.Popen(open_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     started = time.monotonic()
     try:
-        out, err = opener.communicate(timeout=20)
+        out, err = opener.communicate(timeout=30)
         data["open"] = {"rc": opener.returncode, "s": round(time.monotonic() - started, 1),
                         "out": out[-800:], "err": err[-800:]}
     except subprocess.TimeoutExpired:
-        data["open"] = {"rc": None, "s": ">20 (não devolveu)"}
+        data["open"] = {"rc": None, "s": ">30 (não devolveu)"}
     try:
         data["porta_s"] = _wait_port(port, 25)
         data["frente_apos_subir"] = _front_app()
         data["pids_do_perfil"] = len(_profile_pids(profile))
-        data["ps"] = _chrome_ps()
         if data["porta_s"] is not None:
             playwright = sync_playwright().start()
             try:
@@ -187,126 +192,70 @@ def test_diagnostico_open(chrome, local_page, variant):  # noqa: F811
             finally:
                 playwright.stop()
             data["frente_apos_uso"] = _front_app()
+        else:
+            data["ps"] = _chrome_ps()
     finally:
         if opener.poll() is None:
             opener.kill()
-            out, err = opener.communicate()
-            data["open_saida_ao_matar"] = {"out": out[-800:], "err": err[-800:]}
-        for name, path in (("chrome_stdout", out_path), ("chrome_stderr", err_path)):
-            try:
-                with open(path, encoding="utf-8", errors="replace") as handle:
-                    data[name] = handle.read()[-1200:]
-            except OSError:
-                data[name] = None
+            opener.communicate()
         if data.get("porta_s") is not None:
             recaptcha._cdp_browser_close(port)
         _kill_profile(profile)
         data["restou"] = len(_profile_pids(profile))
         shutil.rmtree(profile, ignore_errors=True)
-        shutil.rmtree(logs, ignore_errors=True)
         _report(f"variante {variant}", data)
 
 
-POPEN_VARIANTS = {
-    "popen normal (como hoje)": {},
-    "popen --no-startup-window + createTarget bg": {"startup_window": False, "extra": ["--no-startup-window"],
-                                                    "bg": True},
-    "popen --silent-launch + createTarget bg": {"startup_window": False, "extra": ["--silent-launch"], "bg": True},
-    "popen --start-minimized": {"extra": ["--start-minimized"]},
-    "popen MacWebContentsOcclusion off + createTarget bg": {
-        "startup_window": False, "extra": ["--no-startup-window", "--disable-features=MacWebContentsOcclusion"],
-        "bg": True},
-}
-
-
-@pytest.mark.parametrize("variant", list(POPEN_VARIANTS))
-def test_diagnostico_popen(chrome, local_page, variant):  # noqa: F811
+@pytest.mark.parametrize("occlusion_off", [True, False])
+def test_diagnostico_discreto_coberto(chrome, local_page, occlusion_off):  # noqa: F811
+    """Janela do discreto coberta por outra janela grande: os timers e a visibilidade aguentam?"""
     from playwright.sync_api import sync_playwright
 
-    spec = POPEN_VARIANTS[variant]
-    profile = recaptcha._stage_fresh()
-    port = recaptcha._free_port()
-    cmd = _base_cmd(chrome, port, profile, startup_window=spec.get("startup_window", True),
-                    extra=spec.get("extra", ()))
-    data = {"frente_antes": _front_app()}
-    process = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    profile, cover_profile = recaptcha._stage_fresh(), recaptcha._stage_fresh()
+    port, cover_port = recaptcha._free_port(), recaptcha._free_port()
+    extra = ["--no-startup-window"] + (["--disable-features=MacWebContentsOcclusion"] if occlusion_off else [])
+    cmd = _base_cmd(chrome, port, profile, startup_window=False, extra=extra)
+    data = {"oclusao_desligada": occlusion_off}
+    process = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    cover = None
     try:
         data["porta_s"] = _wait_port(port, 25)
-        time.sleep(1)
-        data["frente_apos_subir"] = _front_app()
-        if data["porta_s"] is not None:
-            playwright = sync_playwright().start()
-            try:
-                _browser, page, how = _page_over_cdp(playwright, port, background_target=spec.get("bg", False))
-                data["aba"] = how
-                data["frente_apos_aba"] = _front_app()
-                data.update(_measure_page(page, local_page))
-            except Exception as error:
-                data["erro_pagina"] = f"{type(error).__name__}: {error}"[:300]
-            finally:
-                playwright.stop()
-            data["frente_apos_uso"] = _front_app()
-    finally:
-        if data.get("porta_s") is not None:
-            recaptcha._cdp_browser_close(port)
+        data["createTarget"] = bool(recaptcha._cdp_call(port, "Target.createTarget",
+                                                       {"url": "about:blank", "background": True}, timeout=10))
+        playwright = sync_playwright().start()
         try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            process.kill()
-        try:
-            data["chrome_stderr"] = (process.stderr.read() if process.stderr else "")[-800:]
-        except Exception:
-            pass
-        _kill_profile(profile)
-        data["restou"] = len(_profile_pids(profile))
-        shutil.rmtree(profile, ignore_errors=True)
-        _report(f"variante {variant}", data)
-
-
-PIPE_VARIANTS = {
-    "playwright pipe persistente (about:blank)": {"persistent": True},
-    "playwright pipe persistente + MacWebContentsOcclusion off": {
-        "persistent": True, "args": ["--disable-features=MacWebContentsOcclusion"]},
-    "playwright pipe launch + new_context (sem janela inicial)": {"persistent": False},
-}
-
-
-@pytest.mark.parametrize("variant", list(PIPE_VARIANTS))
-def test_diagnostico_pipe(chrome, local_page, variant):  # noqa: F811
-    from playwright.sync_api import sync_playwright
-
-    spec = PIPE_VARIANTS[variant]
-    profile = recaptcha._stage_fresh()
-    args = ["--window-position=-32000,-32000", "--window-size=800,600", "--mute-audio",
-            "--disable-background-timer-throttling", "--disable-backgrounding-occluded-windows",
-            "--disable-renderer-backgrounding", *spec.get("args", [])]
-    data = {"frente_antes": _front_app()}
-    playwright = sync_playwright().start()
-    started = time.monotonic()
-    try:
-        if spec["persistent"]:
-            context = playwright.chromium.launch_persistent_context(
-                str(profile), executable_path=chrome, headless=False, args=args, timeout=30000)
-            data["subida_s"] = round(time.monotonic() - started, 1)
-            data["frente_apos_subir"] = _front_app()
-            page = context.pages[0] if context.pages else context.new_page()
-            closer = context.close
-        else:
-            browser = playwright.chromium.launch(executable_path=chrome, headless=False, args=args, timeout=30000)
-            data["subida_s"] = round(time.monotonic() - started, 1)
-            data["frente_apos_subir"] = _front_app()
-            page = browser.new_context().new_page()
-            closer = browser.close
-        data["frente_apos_aba"] = _front_app()
-        data["args_chrome"] = [line[:400] for line in _chrome_ps() if "Google Chrome.app/Contents/MacOS" in line][:1]
-        data.update(_measure_page(page, local_page))
-        data["frente_apos_uso"] = _front_app()
-        closer()
-    except Exception as error:
-        data["erro"] = f"{type(error).__name__}: {error}"[:400]
+            _browser, page, how = _page_over_cdp(playwright, port, background_target=False)
+            data["aba"] = how
+            data["descoberta"] = _measure_page(page, local_page)
+            cover_cmd = [chrome, f"--remote-debugging-port={cover_port}", f"--user-data-dir={cover_profile.resolve()}",
+                         "--no-first-run", "--no-default-browser-check", "--window-position=0,0",
+                         "--window-size=3000,2000", "about:blank"]
+            cover = subprocess.Popen(cover_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            _wait_port(cover_port, 25)
+            time.sleep(2)
+            data["frente_com_capa"] = _front_app()
+            t0, ms0 = page.evaluate("() => [window.ticks, performance.now()]")
+            time.sleep(4)
+            t1, ms1 = page.evaluate("() => [window.ticks, performance.now()]")
+            expected = (ms1 - ms0) / 100
+            data["coberta"] = {"timers": f"{t1 - t0}/{expected:.0f} ({(t1 - t0) / expected:.0%})",
+                               "visibilityState": page.evaluate("() => document.visibilityState"),
+                               "hasFocus": page.evaluate("() => document.hasFocus()")}
+        except Exception as error:
+            data["erro"] = f"{type(error).__name__}: {error}"[:300]
+        finally:
+            playwright.stop()
     finally:
-        playwright.stop()
-        _kill_profile(profile)
-        data["restou"] = len(_profile_pids(profile))
-        shutil.rmtree(profile, ignore_errors=True)
-        _report(f"variante {variant}", data)
+        recaptcha._cdp_browser_close(port)
+        if cover is not None:
+            recaptcha._cdp_browser_close(cover_port)
+        for proc in (process, cover):
+            if proc is not None:
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+        for prof in (profile, cover_profile):
+            _kill_profile(prof)
+            shutil.rmtree(prof, ignore_errors=True)
+        _report(f"discreto coberto (oclusão {'desligada' if occlusion_off else 'ligada'})", data)

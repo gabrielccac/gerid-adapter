@@ -5,9 +5,10 @@ O mint roda na página autenticada do portal. Backends:
 - ``cdp-headed``: o Google Chrome do sistema com a janela fora da tela,
   instância mantida aberta entre mints. É o padrão do MCP (com ``cloak`` como
   última reserva; ver ``mcp_server._attempts``). Exige o Chrome instalado.
-  No macOS o Chrome sobe pelo ``open -g`` (sem ativar o app) e, no padrão, oculto
-  (``-j``): o sistema não deixa janela fora da tela, então sem isso ele vinha
-  para a frente e roubava o foco. ``INSS_CHROME_MAC`` escolhe o modo (ver ``mac_mode``).
+  No macOS o sistema não deixa janela fora da tela e o binário executado direto
+  ativa o app (rouba o foco). No padrão (``discreto``) o Chrome sobe sem janela
+  (``--no-startup-window``) e a aba nasce por ``Target.createTarget`` com
+  ``background: true``, sem ativar o app. ``INSS_CHROME_MAC`` escolhe o modo (ver ``mac_mode``).
 - ``cloak``: o Chromium do cloakbrowser (baixado no primeiro uso). É o padrão
   da CLI ``gerid-poc api`` quando nem ``--browser`` nem ``INSS_BROWSER`` dizem outro.
 - ``cdp``: o Chrome do sistema com uma cópia do perfil aquecido.
@@ -178,12 +179,17 @@ def chrome_cmd(chrome_path=None, port=DEFAULT_CDP_PORT, profile_dir=None, headle
 
 
 # macOS: como o Chrome headed sobe sem roubar o foco (``INSS_CHROME_MAC``).
-# - oculto: ``open -n -g -j`` — não ativa o app e sobe oculto (padrão; os timers seguem
-#   rodando com as flags anti-throttling, medido no CI do macOS).
-# - fundo: ``open -n -g`` — não ativa o app; a janela fica atrás das outras, sem foco.
-# - normal: executa o binário direto, como antes (saída de emergência se o portal recusar).
-MAC_MODES = ("oculto", "fundo", "normal")
-MAC_MODE_DEFAULT = "oculto"
+# - discreto: o mesmo ``Popen`` do binário, mas sem janela inicial (``--no-startup-window``,
+#   o que não ativa o app); a janela nasce por CDP (``Target.createTarget`` com
+#   ``background: true``) e a oclusão de janelas do macOS fica desligada para os timers.
+# - oculto: ``open -n -g -j`` (LaunchServices): não ativa o app e sobe oculto.
+# - fundo: ``open -n -g``: não ativa o app; a janela fica atrás das outras, sem foco.
+# - normal: executa o binário direto, como antes (o Chrome vem para a frente).
+# Medições por modo no CI do macOS: README ("Chrome do captcha no macOS").
+MAC_MODES = ("discreto", "oculto", "fundo", "normal")
+MAC_MODE_DEFAULT = "discreto"
+# No discreto: sem janela inicial e sem a oclusão do macOS (janela coberta não vira "hidden").
+_MAC_DISCRETO_FLAGS = ["--no-startup-window", "--disable-features=MacWebContentsOcclusion"]
 
 
 def mac_mode():
@@ -195,7 +201,7 @@ def mac_mode():
     if value in MAC_MODES:
         return value
     warnings.warn(
-        f"INSS_CHROME_MAC={raw[:40]!r} não é um modo válido (use oculto, fundo ou normal); "
+        f"INSS_CHROME_MAC={raw[:40]!r} não é um modo válido (use discreto, oculto, fundo ou normal); "
         f"usando {MAC_MODE_DEFAULT!r}.",
         RuntimeWarning, stacklevel=2,
     )
@@ -221,6 +227,12 @@ def _mac_open_cmd(cmd, bundle, mode):
     return ["open", *flags, "-a", str(bundle), "--args", *cmd[1:]]
 
 
+def _mac_discreto_cmd(cmd):
+    """A linha de sempre sem a aba inicial e com as flags do modo discreto."""
+    body = cmd[1:-1] if cmd[-1] == "about:blank" else cmd[1:]
+    return [cmd[0], *_MAC_DISCRETO_FLAGS, *body]
+
+
 def _user_data_dir(cmd):
     prefix = "--user-data-dir="
     return next(arg[len(prefix):] for arg in cmd if arg.startswith(prefix))
@@ -232,9 +244,12 @@ _MAC_OPEN_WAIT = 5  # segundos à espera do `open`; passou disso, segue para a p
 def _launch_chrome(cmd, port, headless=False):
     """Sobe o Chrome da linha ``cmd``. Fora do macOS (ou no modo normal), o mesmo ``Popen`` de sempre.
 
-    No macOS headed, o ``open`` do sistema sobe sem ativar o app e devolve na hora: quem
-    controla a vida da instância é um ``_ChromeMac`` (mesma interface do ``Popen``).
+    No macOS headed: ``discreto`` é o ``Popen`` sem janela inicial (a aba vem de
+    ``_mac_open_window``); ``oculto``/``fundo`` sobem pelo ``open`` e a vida da instância
+    fica com um ``_ChromeMac`` (mesma interface do ``Popen``).
     """
+    if _mac_quiet(headless) and mac_mode() == "discreto":
+        return subprocess.Popen(_mac_discreto_cmd(cmd), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if _mac_quiet(headless):
         bundle = _app_bundle(cmd[0])
         if bundle is not None:  # binário solto (INSS_CHROME_PATH fora de um .app): como antes
@@ -272,13 +287,59 @@ def _pids_with_profile(user_data_dir):
     pids = []
     for line in listing.splitlines():
         pid, _, command = line.strip().partition(" ")
+        if Path(command.split(" ", 1)[0]).name == "open":
+            continue  # o `open` que lançou leva a mesma linha, mas não é o Chrome
         if pid.isdigit() and int(pid) != os.getpid() and token.search(command):
             pids.append(int(pid))
     return pids
 
 
-def _cdp_browser_close(port, timeout=3):
-    """Pede ``Browser.close`` pela porta CDP (WebSocket mínimo, só a biblioteca padrão). True se enviou."""
+def _ws_frame(payload):
+    """Quadro de texto final, mascarado (obrigatório do cliente)."""
+    mask = os.urandom(4)
+    size = len(payload)
+    if size < 126:
+        head = bytes([0x81, 0x80 | size])
+    elif size < 1 << 16:
+        head = bytes([0x81, 0x80 | 126]) + size.to_bytes(2, "big")
+    else:
+        head = bytes([0x81, 0x80 | 127]) + size.to_bytes(8, "big")
+    return head + mask + bytes(byte ^ mask[i % 4] for i, byte in enumerate(payload))
+
+
+def _ws_read_frame(sock, buffer):
+    """Lê um quadro do servidor (sem máscara). Devolve (opcode, payload, resto) ou None se fechou."""
+    def need(count):
+        nonlocal buffer
+        while len(buffer) < count:
+            chunk = sock.recv(65536)
+            if not chunk:
+                return False
+            buffer += chunk
+        return True
+
+    if not need(2):
+        return None
+    opcode, size, at = buffer[0] & 0x0F, buffer[1] & 0x7F, 2
+    if size == 126:
+        if not need(4):
+            return None
+        size, at = int.from_bytes(buffer[2:4], "big"), 4
+    elif size == 127:
+        if not need(10):
+            return None
+        size, at = int.from_bytes(buffer[2:10], "big"), 10
+    if not need(at + size):
+        return None
+    return opcode, buffer[at:at + size], buffer[at + size:]
+
+
+def _cdp_call(port, method, params=None, timeout=3, wait_reply=True):
+    """Um comando CDP no alvo do navegador (WebSocket mínimo, só a biblioteca padrão).
+
+    Devolve o ``result`` da resposta (dict), ``{}`` se ``wait_reply`` é falso e o pedido saiu,
+    ou None em qualquer falha. Antes do Playwright: abrir a aba do modo discreto sem ativar o app.
+    """
     import base64
     import json
     import socket
@@ -297,22 +358,46 @@ def _cdp_browser_close(port, timeout=3):
             while b"\r\n\r\n" not in head:
                 chunk = sock.recv(1024)
                 if not chunk:
-                    return False
+                    return None
                 head += chunk
             if b" 101 " not in head.split(b"\r\n", 1)[0] + b" ":
-                return False
-            payload = json.dumps({"id": 1, "method": "Browser.close"}).encode()
-            mask = os.urandom(4)
-            # Quadro de texto final, mascarado (obrigatório do cliente); payload < 126 bytes.
-            sock.sendall(bytes([0x81, 0x80 | len(payload)]) + mask
-                         + bytes(byte ^ mask[i % 4] for i, byte in enumerate(payload)))
-            try:
-                sock.recv(1024)  # a resposta ou o fechamento: o Chrome recebeu o pedido
-            except OSError:
-                pass
-        return True
+                return None
+            buffer = head.split(b"\r\n\r\n", 1)[1]
+            message = {"id": 1, "method": method}
+            if params is not None:
+                message["params"] = params
+            sock.sendall(_ws_frame(json.dumps(message).encode()))
+            if not wait_reply:
+                try:
+                    sock.recv(1024)  # a resposta ou o fechamento: o Chrome recebeu o pedido
+                except OSError:
+                    pass
+                return {}
+            while True:
+                frame = _ws_read_frame(sock, buffer)
+                if frame is None:
+                    return None
+                opcode, payload, buffer = frame
+                if opcode == 0x8:
+                    return None
+                if opcode != 0x1:
+                    continue
+                answer = json.loads(payload)
+                if answer.get("id") == 1:
+                    return answer.get("result") if "error" not in answer else None
     except Exception:
-        return False
+        return None
+
+
+def _cdp_browser_close(port, timeout=3):
+    """Pede ``Browser.close`` pela porta CDP. True se o pedido saiu."""
+    return _cdp_call(port, "Browser.close", timeout=timeout, wait_reply=False) is not None
+
+
+def _mac_open_window(port, headless=False):
+    """Modo discreto: a aba (e a janela) nasce por CDP em segundo plano, sem ativar o app."""
+    if _mac_quiet(headless) and mac_mode() == "discreto":
+        _cdp_call(port, "Target.createTarget", {"url": "about:blank", "background": True}, timeout=10)
 
 
 class _ChromeMac:
@@ -372,7 +457,8 @@ class _ChromeMac:
 def _new_page(browser, context, headless=False):
     """Aba para o mint. No macOS silencioso, nada que ative a janela.
 
-    Reusa a aba ``about:blank`` com que o Chrome subiu; se não houver, cria por CDP com
+    Reusa a aba ``about:blank`` com que o Chrome subiu (ou que ``_mac_open_window`` criou);
+    se não houver, cria por CDP com
     ``background: true``. Fora do macOS (ou no modo normal), ``context.new_page()`` como antes.
     """
     if not _mac_quiet(headless):
@@ -527,6 +613,7 @@ def mint_cdp(state, action=None, timeout_ms=60_000, chrome=None, port=None,
         raise
     try:
         _wait_cdp(port)
+        _mac_open_window(port, headless)
         playwright = sync_playwright().start()
         try:
             browser = playwright.chromium.connect_over_cdp(f"http://127.0.0.1:{port}", timeout=30000)
@@ -593,6 +680,7 @@ def _persistent_port(chrome=None):
             _PERSISTENT["atexit"] = True
             atexit.register(_close_persistent)
         _wait_cdp(port)
+        _mac_open_window(port)
         return port
 
 

@@ -59,14 +59,10 @@ def _cmd(binary, tmp_path, headless=False):
 @pytest.mark.parametrize("mode, flags", [
     ("oculto", ["-n", "-g", "-j"]),
     ("fundo", ["-n", "-g"]),
-    (None, ["-n", "-g", "-j"]),  # padrão: oculto
 ])
 def test_mac_sobe_pelo_open_sem_ativar(monkeypatch, tmp_path, chrome_app, launches, mode, flags):
     monkeypatch.setattr(sys, "platform", "darwin")
-    if mode is None:
-        monkeypatch.delenv("INSS_CHROME_MAC", raising=False)
-    else:
-        monkeypatch.setenv("INSS_CHROME_MAC", mode)
+    monkeypatch.setenv("INSS_CHROME_MAC", mode)
     cmd = _cmd(chrome_app, tmp_path)
     handle = recaptcha._launch_chrome(cmd, 9333)
     assert [kind for kind, _, _ in launches] == ["open"]
@@ -77,6 +73,40 @@ def test_mac_sobe_pelo_open_sem_ativar(monkeypatch, tmp_path, chrome_app, launch
     assert isinstance(handle, recaptcha._ChromeMac)
     assert handle.port == 9333
     assert handle.user_data_dir == str((tmp_path / "gerid-mint-fresh-x").resolve())
+
+
+@pytest.mark.parametrize("mode", [None, "discreto"])  # padrão: discreto
+def test_mac_discreto_e_popen_sem_janela_inicial(monkeypatch, tmp_path, chrome_app, launches, mode):
+    monkeypatch.setattr(sys, "platform", "darwin")
+    if mode is None:
+        monkeypatch.delenv("INSS_CHROME_MAC", raising=False)
+    else:
+        monkeypatch.setenv("INSS_CHROME_MAC", mode)
+    cmd = _cmd(chrome_app, tmp_path)
+    assert recaptcha._launch_chrome(cmd, 9333) == "POPEN"
+    assert launches == [("popen", [cmd[0], "--no-startup-window", "--disable-features=MacWebContentsOcclusion",
+                                   *cmd[1:-1]],
+                         {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL})]
+    assert cmd[-1] == "about:blank"  # só a linha do discreto perde a aba inicial
+
+
+def test_mac_discreto_abre_a_janela_por_cdp_em_segundo_plano(monkeypatch):
+    calls = []
+    monkeypatch.setattr(recaptcha, "_cdp_call", lambda port, method, params=None, **kw: calls.append(
+        (port, method, params)) or {"targetId": "T"})
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.delenv("INSS_CHROME_MAC", raising=False)
+    recaptcha._mac_open_window(9333)
+    assert calls == [(9333, "Target.createTarget", {"url": "about:blank", "background": True})]
+    calls.clear()
+    recaptcha._mac_open_window(9333, headless=True)  # headless: nada
+    for mode in ("oculto", "fundo", "normal"):
+        monkeypatch.setenv("INSS_CHROME_MAC", mode)
+        recaptcha._mac_open_window(9333)
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.delenv("INSS_CHROME_MAC", raising=False)
+    recaptcha._mac_open_window(9333)
+    assert calls == []
 
 
 def test_mac_modo_normal_e_o_comportamento_antigo(monkeypatch, tmp_path, chrome_app, launches):
@@ -100,7 +130,7 @@ def test_mac_headless_e_binario_solto_seguem_no_popen(monkeypatch, tmp_path, lau
 
 
 @pytest.mark.parametrize("platform", ["win32", "linux"])
-@pytest.mark.parametrize("mode", [None, "oculto", "fundo", "lixo"])
+@pytest.mark.parametrize("mode", [None, "discreto", "oculto", "fundo", "lixo"])
 def test_windows_e_linux_inalterados(monkeypatch, tmp_path, chrome_app, launches, platform, mode):
     monkeypatch.setattr(sys, "platform", platform)
     if mode is None:
@@ -145,12 +175,13 @@ def test_linha_do_chrome_headed_nao_mudou(tmp_path, chrome_app, monkeypatch):
 def test_modo_invalido_avisa_e_usa_o_padrao(monkeypatch):
     monkeypatch.setenv("INSS_CHROME_MAC", "escondido")
     with pytest.warns(RuntimeWarning, match="INSS_CHROME_MAC='escondido' não é um modo válido") as caught:
-        assert recaptcha.mac_mode() == "oculto"
-    assert "oculto, fundo ou normal" in str(caught[0].message)
+        assert recaptcha.mac_mode() == "discreto"
+    assert "discreto, oculto, fundo ou normal" in str(caught[0].message)
 
 
 @pytest.mark.parametrize("value, expected", [
-    ("", "oculto"), ("  ", "oculto"), ("OCULTO", "oculto"), (" fundo ", "fundo"), ("Normal", "normal"),
+    ("", "discreto"), ("  ", "discreto"), ("OCULTO", "oculto"), (" fundo ", "fundo"), ("Normal", "normal"),
+    ("Discreto", "discreto"),
 ])
 def test_modo_valido_sem_aviso(monkeypatch, value, expected):
     monkeypatch.setenv("INSS_CHROME_MAC", value)
@@ -167,6 +198,7 @@ PS_OUTPUT = "\n".join([
     f"  104 /Applications/Google Chrome.app/Contents/Frameworks/Helper --type=renderer --user-data-dir={PROFILE}",
     f"  105 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir={PROFILE}2",  # outro perfil, mesmo prefixo
     "  106 /usr/bin/python3 -m pytest",
+    f"  107 open -n -g -j -a /Applications/Google Chrome.app --args --user-data-dir={PROFILE} about:blank",
 ])
 
 
@@ -185,7 +217,7 @@ def ps_and_kill(monkeypatch):
 
 
 def test_pids_so_do_perfil_temporario(ps_and_kill):
-    assert recaptcha._pids_with_profile(PROFILE) == [103, 104]
+    assert recaptcha._pids_with_profile(PROFILE) == [103, 104]  # o `open` (107) não é o Chrome
 
 
 def test_perfil_que_nao_e_temporario_nunca_e_alvo(ps_and_kill):
@@ -278,7 +310,7 @@ def test_browser_close_sem_porta_devolve_false():
 def test_persistente_no_mac_sobe_pelo_open_e_limpa_ao_encerrar(monkeypatch, tmp_path, chrome_app, launches):
     """Ciclo de vida: sobe pelo `open`, `atexit` encerra por CDP e apaga o perfil temporário."""
     monkeypatch.setattr(sys, "platform", "darwin")
-    monkeypatch.delenv("INSS_CHROME_MAC", raising=False)
+    monkeypatch.setenv("INSS_CHROME_MAC", "oculto")
     monkeypatch.setattr(recaptcha, "_wait_cdp", lambda port, timeout_s=60: None)
     monkeypatch.setattr(recaptcha, "_cdp_alive", lambda port: True)
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
@@ -307,7 +339,7 @@ def test_persistente_no_mac_sobe_pelo_open_e_limpa_ao_encerrar(monkeypatch, tmp_
 
 def test_persistente_ressuscita_matando_so_o_perfil_antigo(monkeypatch, tmp_path, chrome_app, launches):
     monkeypatch.setattr(sys, "platform", "darwin")
-    monkeypatch.delenv("INSS_CHROME_MAC", raising=False)
+    monkeypatch.setenv("INSS_CHROME_MAC", "oculto")
     monkeypatch.setattr(recaptcha, "_wait_cdp", lambda port, timeout_s=60: None)
     monkeypatch.setattr(recaptcha, "_cdp_alive", lambda port: False)  # porta morta
     killed = []
@@ -332,7 +364,7 @@ def test_persistente_ressuscita_matando_so_o_perfil_antigo(monkeypatch, tmp_path
 
 def test_open_falhou_nao_deixa_perfil(monkeypatch, tmp_path, chrome_app):
     monkeypatch.setattr(sys, "platform", "darwin")
-    monkeypatch.delenv("INSS_CHROME_MAC", raising=False)
+    monkeypatch.setenv("INSS_CHROME_MAC", "oculto")
     created = []
     real_stage = recaptcha._stage_fresh
 
@@ -452,7 +484,7 @@ def test_nada_do_modulo_ativa_a_janela():
 def test_open_que_nao_devolve_segue_para_a_porta_cdp(monkeypatch, tmp_path, chrome_app):
     """No CI do macOS o `open` passou de 30 s sem devolver: não é erro; a porta CDP decide."""
     monkeypatch.setattr(sys, "platform", "darwin")
-    monkeypatch.delenv("INSS_CHROME_MAC", raising=False)
+    monkeypatch.setenv("INSS_CHROME_MAC", "oculto")
     events = []
 
     class Hanging:
@@ -475,3 +507,98 @@ def test_open_que_nao_devolve_segue_para_a_porta_cdp(monkeypatch, tmp_path, chro
     assert "kill" not in events  # o `open` pendurado não é morto na subida
     handle.terminate()
     assert "kill" in events and handle.opener is None  # só ao encerrar
+
+
+def test_cdp_call_le_a_resposta_e_ignora_eventos():
+    """Servidor CDP falso: responde com um evento antes e a resposta em quadro de 16 bits."""
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(2)
+    port = server.getsockname()[1]
+    received = {}
+
+    def read_head(conn):
+        data = b""
+        while b"\r\n\r\n" not in data:
+            data += conn.recv(1024)
+        return data
+
+    def frame(payload):
+        size = len(payload)
+        head = bytes([0x81, size]) if size < 126 else bytes([0x81, 126]) + size.to_bytes(2, "big")
+        return head + payload
+
+    def serve():
+        with server:
+            conn, _ = server.accept()
+            with conn:
+                read_head(conn)
+                body = json.dumps({"webSocketDebuggerUrl": f"ws://127.0.0.1:{port}/devtools/browser/abc"}).encode()
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: " + str(len(body)).encode()
+                             + b"\r\nConnection: close\r\n\r\n" + body)
+            conn, _ = server.accept()
+            with conn:
+                read_head(conn)
+                conn.sendall(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+                             b"Connection: Upgrade\r\nSec-WebSocket-Accept: x\r\n\r\n")
+                data = b""
+                while len(data) < 2:
+                    data += conn.recv(4096)
+                size, at = data[1] & 0x7F, 2
+                if size == 126:
+                    while len(data) < 4:
+                        data += conn.recv(4096)
+                    size, at = int.from_bytes(data[2:4], "big"), 4
+                while len(data) < at + 4 + size:
+                    data += conn.recv(4096)
+                mask = data[at:at + 4]
+                received["msg"] = json.loads(bytes(b ^ mask[i % 4] for i, b in enumerate(data[at + 4:at + 4 + size])))
+                conn.sendall(frame(json.dumps({"method": "Target.targetCreated", "params": {}}).encode()))
+                conn.sendall(frame(json.dumps({"id": 1, "result": {"targetId": "T" * 200}}).encode()))
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    params = {"url": "about:blank", "background": True, "x": "y" * 150}  # pedido > 125 bytes
+    result = recaptcha._cdp_call(port, "Target.createTarget", params)
+    thread.join(5)
+    assert received["msg"] == {"id": 1, "method": "Target.createTarget", "params": params}
+    assert result == {"targetId": "T" * 200}
+
+
+def test_cdp_call_sem_porta_devolve_none():
+    assert recaptcha._cdp_call(recaptcha._free_port(), "Target.getTargets") is None
+
+
+def test_persistente_discreto_sobe_abre_a_janela_e_limpa(monkeypatch, tmp_path, chrome_app):
+    """Discreto: Popen de verdade (simulado), janela por CDP depois da porta, encerra e apaga o perfil."""
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.delenv("INSS_CHROME_MAC", raising=False)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    order = []
+    monkeypatch.setattr(recaptcha, "_wait_cdp", lambda port, timeout_s=60: order.append("porta"))
+    monkeypatch.setattr(recaptcha, "_cdp_alive", lambda port: True)
+    monkeypatch.setattr(recaptcha, "_cdp_call", lambda port, method, params=None, **kw: order.append(method) or {})
+
+    class Process:
+        returncode = None
+
+        def poll(self):
+            return self.returncode
+
+        def terminate(self):
+            order.append("terminate")
+            self.returncode = 0
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+    launched = []
+    monkeypatch.setattr(recaptcha.subprocess, "Popen", lambda cmd, **kw: launched.append(cmd) or Process())
+    monkeypatch.setattr(recaptcha, "_PERSISTENT", {"process": None, "port": None, "profile": None, "atexit": True})
+    port = recaptcha._persistent_port(str(chrome_app))
+    profile = recaptcha._PERSISTENT["profile"]
+    assert "--no-startup-window" in launched[0] and launched[0][-1] != "about:blank"
+    assert order == ["porta", "Target.createTarget"]
+    assert recaptcha._persistent_port(str(chrome_app)) == port and len(launched) == 1
+    recaptcha._close_persistent()
+    assert order[-1] == "terminate" and not profile.exists()

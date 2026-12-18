@@ -89,7 +89,7 @@ def _report(line):
             out.write(f"- {line}\n")
 
 
-@pytest.mark.parametrize("mode", ["oculto", "fundo", "normal"])
+@pytest.mark.parametrize("mode", ["discreto", "oculto", "fundo", "normal"])
 def test_chrome_real_no_mac(monkeypatch, local_page, mode):
     from playwright.sync_api import sync_playwright
 
@@ -110,7 +110,7 @@ def test_chrome_real_no_mac(monkeypatch, local_page, mode):
         handle, profile = recaptcha._PERSISTENT["process"], recaptcha._PERSISTENT["profile"]
         measured["subida_s"] = round(time.monotonic() - started, 1)
         quiet = mode != "normal"
-        assert isinstance(handle, recaptcha._ChromeMac) is quiet
+        assert isinstance(handle, recaptcha._ChromeMac) is (mode in ("oculto", "fundo"))
         # (a) porta CDP de pé e JavaScript rodando numa página local
         assert recaptcha._cdp_alive(port)
         front_after_launch = _front_app()
@@ -139,7 +139,8 @@ def test_chrome_real_no_mac(monkeypatch, local_page, mode):
         measured["frente_antes/apos_subir/apos_uso"] = f"{front_before}/{front_after_launch}/{front_after}"
         measured["chrome_na_lista_de_visiveis"] = _chrome_visible()
         if quiet:
-            assert (t1 - t0) >= 0.5 * expected, f"timers estrangulados com o app {mode}: {measured}"
+            # critério do modo silencioso: timers a pelo menos ~80% do esperado
+            assert (t1 - t0) >= 0.8 * expected, f"timers estrangulados com o app {mode}: {measured}"
             # (c) o app da frente não mudou
             if front_before is not None and front_after is not None:
                 assert front_after_launch == front_before and front_after == front_before, measured
