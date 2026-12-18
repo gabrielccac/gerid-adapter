@@ -86,10 +86,17 @@ def _session_state(state_dir):
 
 
 def _mint(state_dir, backend=None):
+    name = backend or _attempts()[0]
+    if name == "http":
+        # Experimental, sem navegador: não precisa do portal-session.json (só o UA do ifs_auth).
+        try:
+            token = (Path(state_dir) / "ifs_auth.jwt").read_text(encoding="utf-8").strip()
+        except OSError:
+            token = None
+        return recaptcha_mod.mint({"ifs_auth": token} if token else {}, backend_name="http")
     # A SPA redireciona ao CAS quando ifs_ts + ifs_ei vence. Para a API vale o ifs_auth.
     state = _session_state(state_dir)
     state["ifs_ts"] = state["ifs_iat"] = js_now()
-    name = backend or _attempts()[0]
     return recaptcha_mod.mint(state, backend_name=name, headless=(name != "cdp-headed"))
 
 
@@ -169,6 +176,9 @@ def do_diagnose():
         result["navegador"] = browser.detalhe
     if state.assinador is not None:  # GERID_SIGNER em uso (chave acrescentada; as outras não mudam)
         result["assinador"] = state.assinador
+    stats = captcha_stats()
+    if stats:  # medição dos backends do captcha neste processo (chave acrescentada, só se houver)
+        result["captcha_medicao"] = stats
     return result
 
 
@@ -182,6 +192,32 @@ def _attempts():
     return ["cdp-headed", "cdp-headed", "cdp-headed", "cloak"]
 
 
+# Medição dos backends do captcha (processo inteiro, sem segredo): por backend, quantas consultas
+# passaram (`aceitos`, inclusive as que passaram só depois do desafio 428 resolvido por OCR, contadas
+# também em `desafios_ocr`), quantos tokens o portal recusou (400/428 que voltou à fila) e quantos
+# mints falharam. Sai em stderr a cada consulta e no `gerid_diagnose` (chave `captcha_medicao`).
+CAPTCHA_STATS = {}
+_STATS_LOCK = threading.Lock()
+_CURRENT = threading.local()  # backend do token em uso na thread (para a busca contar o 428 resolvido)
+
+
+def _count(backend, field):
+    with _STATS_LOCK:
+        item = CAPTCHA_STATS.setdefault(
+            backend, {"aceitos": 0, "recusados": 0, "desafios_ocr": 0, "falhas_mint": 0})
+        item[field] += 1
+
+
+def captcha_stats():
+    with _STATS_LOCK:
+        return {backend: dict(item) for backend, item in CAPTCHA_STATS.items()}
+
+
+def _log_captcha(backend, refusals):
+    before = ", ".join(refusals) if refusals else "nenhuma"
+    print(f"captcha: aceito com o backend {backend} (recusas/falhas antes: {before})", file=sys.stderr)
+
+
 def _with_fresh_captcha(factory, state_dir):
     """Minta e chama; se o captcha for recusado (400 ou 428) ou o mint falhar, tenta de novo (outro navegador se houver).
 
@@ -193,6 +229,7 @@ def _with_fresh_captcha(factory, state_dir):
     causes = {}  # navegador -> último erro (ordem da primeira tentativa)
     unavailable = set()
     last = None
+    refusals = []  # para a medição: "http: 400", "cdp-headed: mint" (sem segredo)
     for backend in _attempts():
         if backend in unavailable:
             continue
@@ -201,16 +238,30 @@ def _with_fresh_captcha(factory, state_dir):
         except recaptcha_mod.BrowserUnavailable as error:  # ambiente: não adianta repetir
             unavailable.add(backend)
             causes[backend] = last = error
+            _count(backend, "falhas_mint")
+            refusals.append(f"{backend}: mint")
             continue
         except RuntimeError as error:  # mint falhou neste navegador: tenta o próximo
             causes[backend] = last = error
+            _count(backend, "falhas_mint")
+            refusals.append(f"{backend}: mint")
             continue
+        _CURRENT.backend = backend
         try:
-            return factory(token)
+            result = factory(token)
         except ApiError as error:
             if getattr(error, "status", None) not in (400, 428):
                 raise
             causes[backend] = last = error
+            _count(backend, "recusados")
+            refusals.append(f"{backend}: {getattr(error, 'status', None)}")
+            continue
+        finally:
+            _CURRENT.backend = None
+        _count(backend, "aceitos")
+        _log_captcha(backend, refusals)
+        return result
+    print(f"captcha: nenhum backend passou ({', '.join(refusals) or 'fila vazia'})", file=sys.stderr)
     raise _captcha_failure(causes, last)
 
 
@@ -255,7 +306,11 @@ def do_search_tasks(calls=None, **options):
             except CaptchaChallenge as challenge:
                 # Nota do token ficou baixa: o portal pediu o desafio de imagem.
                 # Resolve por OCR (sem navegador); se falhar, a fila tenta outro backend.
-                return _solve_challenge(api, challenge, page, page_size, **options)
+                result = _solve_challenge(api, challenge, page, page_size, **options)
+                backend = getattr(_CURRENT, "backend", None)
+                if backend:  # o token levou 428: a medição separa isso de "passou direto"
+                    _count(backend, "desafios_ocr")
+                return result
 
         return _with_fresh_captcha(factory, state_dir)
 

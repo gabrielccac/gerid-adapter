@@ -647,6 +647,14 @@ def mint_cdp_persistent(state, action=None, timeout_ms=60_000, chrome=None):
 def mint(state, action=PORTAL_ACTION, timeout_ms=60_000, backend_name=None, headless=False):
     """Minta um `tokenReCAPTCHA` (uso único) com o estado de `portal-session.json`."""
     which = backend_name or backend()
+    if which == "http":
+        # EXPERIMENTAL: sem navegador (anchor + reload direto no Google; ver `recaptcha_http`).
+        from gerid_adapter import recaptcha_http
+
+        try:
+            return recaptcha_http.mint(state, action, timeout_ms)
+        except Exception as error:
+            raise RuntimeError(f"Mint do captcha falhou ({type(error).__name__}): {error}") from None
     if which == "cdp-headed":
         # Fallback headed seamless PERSISTENTE: sobe uma vez (janela fora da tela,
         # perfil fresco, sem imagens) e fica vivo entre mints — sem reabrir por token.
@@ -658,7 +666,7 @@ def mint(state, action=PORTAL_ACTION, timeout_ms=60_000, backend_name=None, head
         except Exception as error:
             raise RuntimeError(f"Mint do captcha falhou ({type(error).__name__}): {error}") from None
     if which not in ("cdp", "cloak"):
-        raise ValueError(f"Backend de mint desconhecido: {which!r} (use cloak, cdp ou cdp-headed).")
+        raise ValueError(f"Backend de mint desconhecido: {which!r} (use cloak, cdp, cdp-headed ou http).")
     try:
         if which == "cdp":
             return mint_cdp(state, action, timeout_ms, headless=headless)

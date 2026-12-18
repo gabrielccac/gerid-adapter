@@ -29,6 +29,7 @@ precisa saber antes de mexer.
 - `recaptcha.py`: minta o `tokenReCAPTCHA` na página autenticada (backends `cdp-headed`, `cdp`, `cloak`).
   No macOS o Chrome headed sobe por `open -n -g [-j]` (`INSS_CHROME_MAC`, `_launch_chrome`/`_ChromeMac`):
   encerra por CDP e, de reserva, só pelos PIDs do perfil temporário `gerid-mint-*`, nunca pelo nome.
+- `recaptcha_http.py`: EXPERIMENTAL, backend `http` (sem navegador): anchor + reload do Enterprise no Google.
 - `captcha_image.py`: OCR opcional (ddddocr, extra `captcha-ocr`) do desafio 428 da busca.
 - `mcp_server.py`: ferramentas MCP de consulta, `do_*` testáveis sem o MCP, `_call` (nunca vaza
   traceback, `sanitize`), `_com_portal` (renovação no 401), fila de navegadores do captcha.
