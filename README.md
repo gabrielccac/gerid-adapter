@@ -124,7 +124,9 @@ e a ferramenta devolve a 1ª janela do **texto extraído do PDF** para o agente
 analisar/resumir; `gerid_read_document` (com `nextOffset`) continua a leitura.
 A sessão renova sozinha. Nas rotas com CAPTCHA, o MCP usa `cdp-headed` por
 padrão. O Chrome fica fora da tela e o MCP reaproveita a instância para emitir
-um token novo a cada tentativa. Na busca de tarefas, o extra opcional de OCR
+um token novo a cada tentativa. No macOS, onde o sistema não deixa janela fora
+da tela, o Chrome sobe pelo `open -g -j`: sem ativar o aplicativo e oculto, sem
+roubar o foco (`INSS_CHROME_MAC=normal` volta ao comportamento antigo). Na busca de tarefas, o extra opcional de OCR
 resolve o desafio HTTP 428. Para habilitá-lo, use `uv sync --locked --extra captcha-ocr`.
 Se nenhum navegador passar, o erro traz a causa de cada um (ex.: `cdp-headed:
 Google Chrome não encontrado; ... | cloak: POST ... falhou (400): ...`). Chrome
@@ -232,6 +234,7 @@ prepara o CloakBrowser usado como opção de reserva.
 | `GERID_CAPTCHA_BUDGET` | Segundos até o MCP responder com um aviso em vez de estourar o tempo do cliente (padrão 50) |
 | `INSS_BROWSER=cdp-headed` \| `cdp` \| `cloak` | Backend preferido. No MCP, vai na frente da fila (padrão `cdp-headed`, com `cloak` de reserva). Na CLI, é o padrão de `--browser` (sem ela, `cloak`). |
 | `INSS_CHROME_PATH` | Caminho do executável do Chrome, se não estiver num local padrão |
+| `INSS_CHROME_MAC=oculto` \| `fundo` \| `normal` | Só no macOS: como o Chrome do captcha (`cdp-headed` e `cdp` com janela) sobe. `oculto` (padrão): `open -n -g -j`, sem ativar o aplicativo e oculto. `fundo`: `open -n -g`, atrás das outras janelas e sem foco. `normal`: executa o binário direto, como antes (o Chrome vem para a frente); use se o portal passar a recusar o captcha nos outros modos. Valor inválido avisa e usa `oculto`. Sem efeito no Windows e no Linux |
 | `INSS_RECAPTCHA_KEY` | Sobrescreve a site key lida na página real (uso normal: não definir) |
 | `src/gerid_adapter/api.py` | Chamadas read-only à API interna do portal com o token do GERID (tarefa, anexo, processo), por HTTP puro e sem PIN |
 | `src/gerid_adapter/mcp_server.py` | Servidor MCP: 10 ferramentas de consulta sobre `session`+`api`+`docs`, com renovação e captcha automáticos, e o registro das de requerimento |
