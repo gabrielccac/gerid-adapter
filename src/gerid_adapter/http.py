@@ -2,10 +2,17 @@
 
 O GERID só negocia TLS 1.2 com troca de chave RSA, que o módulo ssl do Python recusa
 por padrão; por isso o tlslite também é usado nas conexões sem certificado.
+
+Único cliente HTTP do adaptador: API do portal (`TlsHttp`) e CAS do GERID
+(`CasHttp`, com os cabeçalhos que o fluxo de login sempre enviou). Túnel:
+``GERID_TUNNEL`` (8443) e ``GERID_TUNNEL_443`` desviam só o TCP das conexões ao
+GERID; SNI, Host e verificação do certificado continuam com o nome real.
 """
 
 import json
+import os
 import socket
+import time
 import warnings
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -20,6 +27,20 @@ from tlslite.errors import TLSAbruptCloseError, TLSError
 
 USER_AGENT = "gerid-adapter"
 MAX_BODY = 50_000_000  # relatórios consolidados passam de 2 MB em Base64
+GERID_HOST = "geridinss.dataprev.gov.br"
+MTLS_PORT = 8443  # única porta em que o certificado de cliente é apresentado
+
+
+@dataclass(frozen=True)
+class Handshake:
+    """O que a CLI mostra do handshake: nada aqui é segredo."""
+
+    version: str
+    cipher: str
+    implementation: str
+    elapsed: float  # segundos
+    server_cert: object  # cryptography.x509.Certificate do servidor, já verificado
+    tcp_target: tuple  # (host, porta) do TCP: difere do nome real quando há túnel
 
 
 @dataclass
@@ -28,6 +49,8 @@ class Response:
     status: int
     headers: list = field(default_factory=list)  # [(nome, valor)]
     body: bytes = b""
+    status_line: str = ""
+    handshake: Handshake | None = None
 
     def header(self, name):
         return next((v for k, v in self.headers if k.lower() == name.lower()), None)
@@ -73,6 +96,22 @@ def _roots():
     with warnings.catch_warnings():  # o bundle do certifi tem raízes antigas com serial negativo
         warnings.simplefilter("ignore")
         return Store(x509.load_pem_x509_certificates(open(certifi.where(), "rb").read()))
+
+
+def tcp_target(host, port):
+    """(host, porta) do TCP: o próprio destino ou o túnel SSH, só para o GERID.
+
+    GERID_TUNNEL desvia a 8443 (mTLS); GERID_TUNNEL_443 desvia a 443. Quando o
+    login passa pelo túnel, o authorize precisa sair pelo MESMO egresso, senão
+    o CAS rejeita o TGC (foi mintado por outro IP). Ex.: "127.0.0.1:8444".
+    """
+    if host != GERID_HOST:
+        return host, port
+    override = os.environ.get("GERID_TUNNEL_443" if port == 443 else "GERID_TUNNEL", "")
+    if override.strip():
+        tunnel_host, _, tunnel_port = override.partition(":")
+        return tunnel_host.strip() or "127.0.0.1", int(tunnel_port.strip() or port)
+    return host, port
 
 
 def verify_server(connection, host):
@@ -189,7 +228,8 @@ def parse_response(url, data, method=None):
         if len(body) < length:
             raise IncompleteResponse(f"Resposta incompleta: chegaram {len(body)} de {length} bytes do corpo.")
         body = body[:length]
-    return Response(url, status, headers, body)
+    status_line = head.split(b"\r\n", 1)[0].decode("iso-8859-1")
+    return Response(url, status, headers, body, status_line)
 
 
 def _is_close(error):
@@ -254,10 +294,27 @@ def read_response(connection, method=None, max_body=None):
 class TlsHttp:
     """Uma conexão por requisição (Connection: close), como o CAS espera de um navegador simples."""
 
+    accept = "text/html,application/json,*/*"
+
     def __init__(self, client_chain=None, client_key=None, user_agent=USER_AGENT):
         self.client_chain = client_chain
         self.client_key = client_key
         self.user_agent = user_agent
+
+    def _head(self, method, target, host_header, content_type, body, referer, cookies, headers):
+        """Linhas do pedido (sem a linha em branco final), na ordem em que vão ao servidor."""
+        lines = [f"{method} {target} HTTP/1.1", f"Host: {host_header}", f"User-Agent: {self.user_agent}",
+                 f"Accept: {self.accept}", "Connection: close"]
+        if content_type:
+            lines += [f"Content-Type: {content_type}", f"Content-Length: {len(body)}",
+                      f"Origin: https://{host_header}"]
+        if referer:
+            lines.append(f"Referer: {referer}")
+        if cookies:
+            lines.append("Cookie: " + "; ".join(f"{k}={v}" for k, v in cookies.items()))
+        for name, value in (headers or {}).items():
+            lines.append(f"{name}: {value}")
+        return lines
 
     def request(self, method, url, form=None, cookies=None, referer=None, headers=None, json_body=None):
         parts = urlsplit(url)
@@ -266,35 +323,32 @@ class TlsHttp:
         target = parts.path or "/"
         if parts.query:
             target += "?" + parts.query
-        body = b""
-        lines = [f"{method} {target} HTTP/1.1", f"Host: {host_header}", f"User-Agent: {self.user_agent}",
-                 "Accept: text/html,application/json,*/*", "Connection: close"]
+        body, content_type = b"", None
         if json_body is not None:
-            body = json.dumps(json_body).encode()
-            lines += ["Content-Type: application/json", f"Content-Length: {len(body)}",
-                      f"Origin: https://{host_header}"]
+            body, content_type = json.dumps(json_body).encode(), "application/json"
         elif form is not None:
-            body = urlencode(form).encode()
-            lines += ["Content-Type: application/x-www-form-urlencoded", f"Content-Length: {len(body)}",
-                      f"Origin: https://{host_header}"]
-        if referer:
-            lines.append(f"Referer: {referer}")
-        if cookies:
-            lines.append("Cookie: " + "; ".join(f"{k}={v}" for k, v in cookies.items()))
-        for name, value in (headers or {}).items():
-            lines.append(f"{name}: {value}")
+            body, content_type = urlencode(form).encode(), "application/x-www-form-urlencoded"
+        lines = self._head(method, target, host_header, content_type, body, referer, cookies, headers)
 
-        sock = socket.create_connection((parts.hostname, port), timeout=30)
+        # O túnel muda só o TCP: SNI, Host e verificação seguem com o nome real.
+        address = tcp_target(parts.hostname, port)
+        sock = socket.create_connection(address, timeout=30)
         connection = TLSConnection(sock)
         try:
-            use_cert = self.client_chain is not None and port == 8443
+            use_cert = self.client_chain is not None and port == MTLS_PORT
+            started = time.monotonic()
             connection.handshakeClientCert(
                 self.client_chain if use_cert else None,
                 self.client_key if use_cert else None,
                 settings=tls_settings(),
                 serverName=parts.hostname,
             )
-            verify_server(connection, parts.hostname)
+            elapsed = time.monotonic() - started
+            server_cert = verify_server(connection, parts.hostname)  # antes de qualquer byte de dados
+            handshake = Handshake(
+                connection.getVersionName(), connection.getCipherName(),
+                connection.getCipherImplementation(), elapsed, server_cert, address,
+            )
             connection.write(("\r\n".join(lines) + "\r\n\r\n").encode() + body)
             data = read_response(connection, method)
         finally:
@@ -304,7 +358,9 @@ class TlsHttp:
                 # Lendo só até o fim do corpo, o servidor pode já ter fechado o socket
                 # quando o close_notify sai; a resposta já está completa (ou o erro real já subiu).
                 pass
-        return parse_response(url, data, method)
+        response = parse_response(url, data, method)
+        response.handshake = handshake
+        return response
 
     def get(self, url, cookies=None, referer=None, headers=None):
         return self.request("GET", url, cookies=cookies, referer=referer, headers=headers)
@@ -314,6 +370,44 @@ class TlsHttp:
 
     def post_json(self, url, payload, cookies=None, referer=None, headers=None):
         return self.request("POST", url, cookies=cookies, referer=referer, headers=headers, json_body=payload)
+
+
+CAS_USER_AGENT = "gerid-adapter-poc"
+
+
+class CasHttp(TlsHttp):
+    """TlsHttp com os cabeçalhos, na ordem, que o login/authorize/logout do CAS sempre mandou.
+
+    O CAS pode ser sensível a eles e não há como testar contra o GERID real: GET
+    leva Host, User-Agent, Accept, Cookie e Connection; POST leva Content-Type,
+    Content-Length e Origin antes do Connection, e Referer e Cookie depois.
+    """
+
+    accept = "text/html,*/*"
+
+    def __init__(self, client_chain=None, client_key=None, user_agent=CAS_USER_AGENT):
+        super().__init__(client_chain, client_key, user_agent)
+
+    def _head(self, method, target, host_header, content_type, body, referer, cookies, headers):
+        lines = [f"{method} {target} HTTP/1.1", f"Host: {host_header}", f"User-Agent: {self.user_agent}",
+                 f"Accept: {self.accept}"]
+        cookie = "Cookie: " + "; ".join(f"{k}={v}" for k, v in cookies.items()) if cookies else None
+        if content_type:
+            lines += [f"Content-Type: {content_type}", f"Content-Length: {len(body)}",
+                      f"Origin: https://{host_header}", "Connection: close"]
+            if referer:
+                lines.append(f"Referer: {referer}")
+            if cookie:
+                lines.append(cookie)
+        else:
+            if cookie:
+                lines.append(cookie)
+            lines.append("Connection: close")
+            if referer:
+                lines.append(f"Referer: {referer}")
+        for name, value in (headers or {}).items():
+            lines.append(f"{name}: {value}")
+        return lines
 
 
 def impersonated_post_json(url, payload, headers=None, timeout=30, *, allow_redirects=True):
