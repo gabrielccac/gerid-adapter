@@ -5,6 +5,9 @@ Esquema e transições são o contrato com registros já gravados em clientes: n
 
 import os
 import sqlite3
+import threading
+from contextlib import contextmanager
+from pathlib import Path
 
 
 class Registro:
@@ -42,3 +45,66 @@ class Registro:
             return self.db.execute("""UPDATE casos SET estado=?, protocolo=COALESCE(?, protocolo)
                 WHERE caso=? AND confirmacao=? AND estado=?""",
                 (novo, protocolo, caso, confirmacao, anterior)).rowcount == 1
+
+
+_TRAVAS = {}  # arquivo da trava -> threading.Lock (threads do mesmo processo)
+_TRAVAS_GUARDA = threading.Lock()
+
+
+@contextmanager
+def trava(pasta, caso):
+    """Uma execução por caso, sem esperar: entre threads do MCP e entre processos (MCP x CLI).
+
+    Devolve True a quem obteve a trava e False a quem chegou durante outra execução do mesmo
+    caso; quem recebe False não deve tocar no portal. A trava cai sozinha se o processo morrer.
+    """
+    pasta_travas = Path(pasta) / "travas"
+    pasta_travas.mkdir(mode=0o700, parents=True, exist_ok=True)
+    arquivo = (pasta_travas / f"{caso}.lock").resolve()
+    with _TRAVAS_GUARDA:
+        local = _TRAVAS.setdefault(str(arquivo), threading.Lock())
+    if not local.acquire(blocking=False):
+        yield False
+        return
+    try:
+        with open(arquivo, "a+b") as handle:
+            if not _travar(handle):
+                yield False
+                return
+            try:
+                yield True
+            finally:
+                _destravar(handle)
+    finally:
+        local.release()
+
+
+def _travar(handle):
+    try:
+        import fcntl
+    except ImportError:
+        import msvcrt
+
+        handle.seek(0)
+        try:
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        return True
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
+    return True
+
+
+def _destravar(handle):
+    try:
+        import fcntl
+    except ImportError:
+        import msvcrt
+
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        return
+    fcntl.flock(handle, fcntl.LOCK_UN)
