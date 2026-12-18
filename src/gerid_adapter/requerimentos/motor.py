@@ -120,13 +120,25 @@ def _dados_vaga(definicao, local, caso, id_uo):
     return dados
 
 
+def controle_servico(definicao, api):
+    """Controle do serviço no GERID (só leitura); barra serviço inativo ou diferente do mapeado."""
+    sigla = definicao.sigla
+    servico = (api.ler("servico", f"{CADASTRO}/servico/{definicao.id_servico}/controle") or {}).get("servico") or {}
+    if servico.get("sigla") != sigla or not servico.get("ativo") or servico.get("tipoServico") != "TAREFA":
+        raise Pendencias([f"Serviço {sigla} indisponível ou diferente do mapeado."])
+    return servico
+
+
+def catalogo_anexos(definicao, api):
+    """Catálogo de anexos do serviço no GERID (só leitura)."""
+    return api.ler("anexos", f"{CADASTRO}/servico/{definicao.id_servico}/anexos")
+
+
 def preparar(definicao, api, caso, arquivos, fingerprint):
     """Etapas do formulário até a última validação. Devolve o `Preparo`. Não envia nada."""
     id_servico, sigla = definicao.id_servico, definicao.sigla
-    servico = (api.ler("servico", f"{CADASTRO}/servico/{id_servico}/controle") or {}).get("servico") or {}
-    if servico.get("sigla") != sigla or not servico.get("ativo") or servico.get("tipoServico") != "TAREFA":
-        raise Pendencias([f"Serviço {sigla} indisponível ou diferente do mapeado."])
-    anexos = anexos_gerid(arquivos, api.ler("anexos", f"{CADASTRO}/servico/{id_servico}/anexos"))
+    servico = controle_servico(definicao, api)
+    anexos = anexos_gerid(arquivos, catalogo_anexos(definicao, api))
     registro = definicao.dados_registro(caso)
     definicoes = api.enviar("campos_adicionais", CADASTRO + "/servico/camposadicionais", registro)
     if not isinstance(definicoes, list):
