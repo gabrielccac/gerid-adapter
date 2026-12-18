@@ -103,6 +103,8 @@ def main(argv, comando, executar_args):
         ]}
     except ErroPortal as exc:
         resultado = {"estado": "falha_portal", "etapa": exc.etapa, "http_status": exc.status}
+        if exc.status == 406:
+            resultado["acao"] = "O portal bloqueou por excesso de chamadas; aguarde alguns minutos antes de repetir."
     except (OSError, ValueError, RuntimeError, sqlite3.Error, KeyError, TypeError):
         resultado = {"estado": "falha_local_ou_contrato", "acao": "Confira o arquivo e a versão do portal."}
     print(json.dumps(resultado, ensure_ascii=False, indent=2))

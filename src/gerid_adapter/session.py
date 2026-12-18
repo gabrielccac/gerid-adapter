@@ -18,7 +18,7 @@ from pathlib import Path
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
-from gerid_adapter.api import PORTAL, ApiError, jwt_claims
+from gerid_adapter.api import PORTAL, RITMO, ApiError, checar_bloqueio, jwt_claims
 from gerid_adapter.http import TlsHttp
 from gerid_adapter.paths import state_dir
 
@@ -47,7 +47,9 @@ def _jwt_body(text):
 def exchange(transport, access_token):
     """Troca o ``access_token`` (AT-...) pelo ``gerid_token`` (JWT)."""
     url = PORTAL + OAUTH_PATH + "?" + urlencode({"accessToken": access_token})
+    RITMO.aguardar()
     response = transport.get(url, headers={"Referer": PORTAL + "/"})
+    checar_bloqueio(response, "Troca do access_token")
     if response.status != 200:
         body = response.body[:200].decode("utf-8", "replace")
         raise ApiError(f"Troca do access_token falhou ({response.status}): {body}")
@@ -63,7 +65,9 @@ def select_role(transport, access_token, gerid_token):
     url = PORTAL + OAUTH_PATH + "?" + urlencode(
         {"accessToken": access_token, "idPapelSelecionado": role["id"]}
     )
+    RITMO.aguardar()
     response = transport.get(url, headers={"Referer": PORTAL + "/"})
+    checar_bloqueio(response, "Seleção do papel")
     if response.status != 200:
         body = response.body[:200].decode("utf-8", "replace")
         raise ApiError(f"Seleção do papel falhou ({response.status}): {body}")
