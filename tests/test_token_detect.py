@@ -70,3 +70,36 @@ def test_variavel_de_ambiente_aceita_lista(libs, monkeypatch):
 def test_modulo_explicito_tem_prioridade(libs):
     libs["safesign"] = FakeLib(["S1"])
     assert token.configured_modules("/caminho/lib.so") == ["/caminho/lib.so"]
+
+
+def test_caminho_absoluto_inexistente_nem_e_carregado(libs, monkeypatch, tmp_path):
+    present = tmp_path / "libpresente.so"
+    present.write_bytes(b"")
+    absent = str(tmp_path / "libausente.so")
+    monkeypatch.setitem(token.CANDIDATE_MODULES, token.sys.platform, [absent, str(present)])
+    loaded = []
+    original = token._load
+
+    def load(module):
+        loaded.append(module)
+        return original(module)
+
+    monkeypatch.setattr(token, "_load", load)
+    libs[str(present)] = FakeLib(["P1"])
+    assert token.detect()[0] == str(present)
+    assert loaded == [str(present)]
+
+
+def test_caminho_inexistente_aparece_no_erro(libs, monkeypatch, tmp_path):
+    absent = str(tmp_path / "libausente.so")
+    monkeypatch.setitem(token.CANDIDATE_MODULES, token.sys.platform, [absent])
+    with pytest.raises(RuntimeError, match="Não existem nesta máquina: .*libausente.so"):
+        token.detect()
+
+
+def test_opensc_e_o_ultimo_candidato_de_cada_plataforma():
+    for platform in ("win32", "darwin", "linux"):
+        modules = token.CANDIDATE_MODULES[platform]
+        assert "opensc-pkcs11" in modules[-1]
+        assert modules[0] == token.DEFAULT_MODULES[platform]
+        assert len(modules) == len(set(modules))
