@@ -30,7 +30,8 @@ consulte o INSS e a OAB sobre canais oficiais para entidades conveniadas.
 |---|---|
 | `tools/inventario_token.py` | Inventário do token, só leitura e sem login |
 | `src/gerid_adapter/token.py` | Acesso PKCS#11: certificados, um único `C_Login`, assinatura. Para se o contador de PIN indicar tentativa errada |
-| `src/gerid_adapter/tlskey.py` | Chave RSA do tlslite-ng com a assinatura delegada ao token |
+| `src/gerid_adapter/tlskey.py` | Chave RSA do tlslite-ng com a assinatura delegada ao assinador (`SignerRSAKey`; `Pkcs11RSAKey` é o nome antigo) |
+| `src/gerid_adapter/signers/` | Interface de assinador (`base.py`) e implementações: Windows/CNG (`windows.py`), arquivo A1 (`pfx.py`), escolha por `GERID_SIGNER` (`select.py`) |
 | `src/gerid_adapter/pin.py` | Segredos no cofre do sistema (`keyring`), nunca em arquivo |
 | `src/gerid_adapter/totp.py` | TOTP (RFC 6238) |
 | `src/gerid_adapter/poc.py` | CLI `gerid-poc` (`check`, `pin-set`, `login`, `totp-set`, `authorize`, `session`, `ensure`, `diagnose`, `watch`, `api`) |
@@ -199,6 +200,8 @@ prepara o CloakBrowser usado como opção de reserva.
 | `GERID_PKCS11_MODULE` | Fixa a(s) biblioteca(s) PKCS#11, separadas por `;` (padrão: detecção automática) |
 | `GERID_CERT_CPF` | CPF (11 dígitos) do titular do certificado a usar, quando o token tem mais de um titular |
 | `GERID_CERT_SERIAL` | Série (hex ou decimal) do certificado a usar, quando o token tem mais de um |
+| `GERID_SIGNER` | `pkcs11` (padrão) \| `windows` \| `pfx` \| `auto`: origem da chave (ver "Assinadores"; só `pkcs11` está ligado ao login por enquanto) |
+| `GERID_PFX_PATH` | Caminho do arquivo A1 quando `GERID_SIGNER=pfx` (a senha nunca vai em variável) |
 | `GERID_CAPTCHA_BUDGET` | Segundos até o MCP responder com um aviso em vez de estourar o tempo do cliente (padrão 50) |
 | `INSS_BROWSER=cdp-headed` \| `cdp` \| `cloak` | Backend preferido. No MCP, vai na frente da fila (padrão `cdp-headed`, com `cloak` de reserva). Na CLI, é o padrão de `--browser` (sem ela, `cloak`). |
 | `INSS_CHROME_PATH` | Caminho do executável do Chrome, se não estiver num local padrão |
@@ -211,6 +214,25 @@ prepara o CloakBrowser usado como opção de reserva.
 | `src/gerid_adapter/pages.py` | **Incompleto**: parte da consolidação interrompida; ninguém usa |
 | `tests/` | Chave do token com um token falso, handshake mTLS local, vetores do RFC 6238 e as chamadas do `api.py` |
 | `.local/` | Pasta de estado padrão (páginas, cookies e tokens). Fora do git, permissão 700; `GERID_STATE_DIR` troca |
+
+## Assinadores (origem da chave do mTLS)
+
+O login precisa de um "assinador": quem guarda o certificado do titular e faz a assinatura RSA
+PKCS#1 v1.5 do handshake. A interface fica em `gerid_adapter.signers.base.Signer` (`end_entity`,
+`unlock`, `private_key`, `sign_pkcs1`, `close`); a escolha do certificado segue sempre as mesmas
+regras e as variáveis `GERID_CERT_CPF` / `GERID_CERT_SERIAL`. `open_signer()` escolhe por
+`GERID_SIGNER`:
+
+| `GERID_SIGNER` | Origem | Estado |
+|---|---|---|
+| `pkcs11` (padrão) | Token A3 pela biblioteca PKCS#11 do fabricante (`token.Token`) | É o que o login usa hoje |
+| `windows` | Repositório `CurrentUser\My` do Windows com a chave por CNG: qualquer token/cartão cujo driver registre o certificado no Windows, ou A1 importado | **Ainda não ligado ao login** |
+| `pfx` | Arquivo A1 `.pfx`/`.p12` em `GERID_PFX_PATH`; a senha vem do chamador (cofre), nunca de variável | **Ainda não ligado ao login** |
+| `auto` | PKCS#11 primeiro; no Windows, sem token por PKCS#11, o repositório do sistema | **Ainda não ligado ao login** |
+
+O assinador `windows` nunca abre janela do driver: sem PIN, uma chave que exige interação falha com
+mensagem clara; com PIN, ele vai para a chave em silêncio e um PIN recusado não é repetido. Um A1 em
+disco é menos seguro que um A3 (o arquivo pode ser copiado e a senha atacada por força bruta).
 
 ## Desenvolvimento
 
