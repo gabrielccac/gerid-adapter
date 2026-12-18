@@ -1,0 +1,716 @@
+{
+ "servico": "TBAI",
+ "cenario": "sem_advogado_e_vaga_sem_data",
+ "passos": [
+  {
+   "passo": "preparar",
+   "argv": [
+    "preparar"
+   ],
+   "codigo_saida": 0,
+   "saida": {
+    "estado": "preparado",
+    "servico": "TBAI",
+    "nome_servico": "BPC idoso",
+    "caso_id": "2e0b6446-8191-4a52-9c27-162a75ba078a",
+    "requerente": "RE***** DE TESTE",
+    "requerente_cpf_final": "7890",
+    "respostas": {
+     "Você é Procurador?": "B) Não",
+     "Data do evento": "01/06/2025",
+     "Recebe outro benefício?": "C) Não "
+    },
+    "idMunicipio": 11480,
+    "agencia": "APS de Teste",
+    "orgao_pagador": "BANCO TESTE",
+    "anexos": [
+     {
+      "definicao": 1477,
+      "nome": "representacao.pdf",
+      "sha256": "2a2d9311a9902f526391bf6263d0d19f4475640f152db0e132a3ea9096cabd06",
+      "bytes": 17
+     }
+    ],
+    "avisos_gerid": [
+     "Aviso fictício da validação.",
+     "Divergência fictícia."
+    ],
+    "confirmacao": "a6358c579eb0b91690c33a3e7af8708b7eac95296ca401e3a3213bb886c69bb4",
+    "aviso": "Nada foi enviado ao INSS. Para protocolar, revise e use este código em `protocolar`."
+   },
+   "chamadas": [
+    {
+     "metodo": "GET",
+     "url": "https://atendimento.inss.gov.br/apis/requerimentosPortalApi/requerimento/cadastro/servico/1657/controle",
+     "headers": {
+      "Authorization": "Bearer eyJhbGciOiAibm9uZSJ9.eyJjcGYiOiAiMSIsICJhdXRoLXVzZXItYWdlbnQiOiAidGVzdGUifQ.",
+      "Referer": "https://atendimento.inss.gov.br/",
+      "tokenServidor": "servidor-ficticio"
+     },
+     "corpo": null
+    },
+    {
+     "metodo": "GET",
+     "url": "https://atendimento.inss.gov.br/apis/requerimentosPortalApi/requerimento/cadastro/servico/1657/anexos",
+     "headers": {
+      "Authorization": "Bearer eyJhbGciOiAibm9uZSJ9.eyJjcGYiOiAiMSIsICJhdXRoLXVzZXItYWdlbnQiOiAidGVzdGUifQ.",
+      "Referer": "https://atendimento.inss.gov.br/",
+      "tokenServidor": "servidor-ficticio"
+     },
+     "corpo": null
+    },
+    {
+     "metodo": "POST",
+     "url": "https://atendimento.inss.gov.br/apis/requerimentosPortalApi/requerimento/cadastro/servico/camposadicionais",
+     "headers": {
+      "Authorization": "Bearer eyJhbGciOiAibm9uZSJ9.eyJjcGYiOiAiMSIsICJhdXRoLXVzZXItYWdlbnQiOiAidGVzdGUifQ.",
+      "Referer": "https://atendimento.inss.gov.br/tarefas",
+      "tokenServidor": "servidor-ficticio",
+      "Origin": "https://atendimento.inss.gov.br",
+      "Sec-Fetch-Site": "same-origin",
+      "Sec-Fetch-Mode": "cors",
+      "Sec-Fetch-Dest": "empty"
+     },
+     "corpo": {
+      "idServico": 1657,
+      "cpf": 1234567890
+     }
+    },
+    {
+     "metodo": "GET",
+     "url": "https://atendimento.inss.gov.br/apis/requerimentosPortalApi/requerimento/cadastro/requerente/01234567890/informacoes",
+     "headers": {
+      "Authorization": "Bearer eyJhbGciOiAibm9uZSJ9.eyJjcGYiOiAiMSIsICJhdXRoLXVzZXItYWdlbnQiOiAidGVzdGUifQ.",
+      "Referer": "https://atendimento.inss.gov.br/",
+      "tokenServidor": "servidor-ficticio"
+     },
+     "corpo": null
+    },
+    {
+     "metodo": "POST",
+     "url": "https://atendimento.inss.gov.br/apis/requerimentosPortalApi/requerimento/cadastro/requerimento/recuperar?simples=false",
+     "headers": {
+      "Authorization": "Bearer eyJhbGciOiAibm9uZSJ9.eyJjcGYiOiAiMSIsICJhdXRoLXVzZXItYWdlbnQiOiAidGVzdGUifQ.",
+      "Referer": "https://atendimento.inss.gov.br/tarefas",
+      "tokenServidor": "servidor-ficticio",
+      "Origin": "https://atendimento.inss.gov.br",
+      "Sec-Fetch-Site": "same-origin",
+      "Sec-Fetch-Mode": "cors",
+      "Sec-Fetch-Dest": "empty"
+     },
+     "corpo": {
+      "idServico": 1657,
+      "origemSolicitacao": "INTRANET",
+      "requerente": {
+       "cpf": 1234567890
+      },
+      "interessados": [
+       {
+        "cpf": 1234567890,
+        "nome": "RE***** DE TESTE"
+       }
+      ]
+     }
+    },
+    {
+     "metodo": "POST",
+     "url": "https://atendimento.inss.gov.br/apis/requerimentosPortalApi/requerimento/cadastro/requerente/validacao",
+     "headers": {
+      "Authorization": "Bearer eyJhbGciOiAibm9uZSJ9.eyJjcGYiOiAiMSIsICJhdXRoLXVzZXItYWdlbnQiOiAidGVzdGUifQ.",
+      "Referer": "https://atendimento.inss.gov.br/tarefas",
+      "tokenServidor": "servidor-ficticio",
+      "Origin": "https://atendimento.inss.gov.br",
+      "Sec-Fetch-Site": "same-origin",
+      "Sec-Fetch-Mode": "cors",
+      "Sec-Fetch-Dest": "empty"
+     },
+     "corpo": {
+      "idServico": 1657,
+      "cpf": 1234567890
+     }
+    },
+    {
+     "metodo": "POST",
+     "url": "https://atendimento.inss.gov.br/apis/requerimentosPortalApi/requerimento/cadastro/informacoesadicionais/validacao",
+     "headers": {
+      "Authorization": "Bearer eyJhbGciOiAibm9uZSJ9.eyJjcGYiOiAiMSIsICJhdXRoLXVzZXItYWdlbnQiOiAidGVzdGUifQ.",
+      "Referer": "https://atendimento.inss.gov.br/tarefas",
+      "tokenServidor": "servidor-ficticio",
+      "Origin": "https://atendimento.inss.gov.br",
+      "Sec-Fetch-Site": "same-origin",
+      "Sec-Fetch-Mode": "cors",
+      "Sec-Fetch-Dest": "empty"
+     },
+     "corpo": {
+      "informacoesRequerimento": {
+       "anexos": [
+        {
+         "nomeArquivo": "representacao.pdf",
+         "conteudoAnexo": "JVBERi0xLjQKRmljdGljaW8=",
+         "cpfCriador": 0,
+         "tamanhoAnexo": 17,
+         "idDefinicaoAnexo": 1477,
+         "descricao": "Documento"
+        }
+       ],
+       "camposAdicionaisInformados": [
+        {
+         "id": 1,
+         "valor": "B) Não",
+         "visivelUsuario": true
+        },
+        {
+         "id": 2,
+         "valor": "",
+         "visivelUsuario": false
+        },
+        {
+         "id": 3,
+         "valor": "98765432100",
+         "visivelUsuario": false
+        },
+        {
+         "id": 4,
+         "valor": "01/06/2025",
+         "visivelUsuario": true
+        },
+        {
+         "id": 5,
+         "valor": "",
+         "visivelUsuario": false
+        },
+        {
+         "id": 6,
+         "valor": "11111111111",
+         "visivelUsuario": false
+        },
+        {
+         "id": 7,
+         "valor": "C) Não ",
+         "visivelUsuario": true
+        }
+       ],
+       "interessados": [
+        {
+         "cpf": 1234567890,
+         "nome": "RE***** DE TESTE",
+         "dataNascimento": "1980-01-01",
+         "contatos": [
+          {
+           "tipo": "EMAIL",
+           "valor": "pessoa@exemplo.com"
+          },
+          {
+           "tipo": "CELULAR",
+           "valor": "34991234567"
+          }
+         ]
+        }
+       ],
+       "acompanharAndamentoProcesso": true,
+       "requerentePossuiTempoExterior": false,
+       "houveAtualizacaoDadosCadastrais": false,
+       "numeroProcessoJudicial": null,
+       "protocoloCumprimentoExigencia": null,
+       "paisAcordoInternacional": null,
+       "servidoresResponsaveis": []
+      },
+      "cpf": 1234567890,
+      "idServico": 1657,
+      "informacoesRequerente": {
+       "email": "pessoa@exemplo.com",
+       "telefoneCelular": "34991234567"
+      }
+     }
+    },
+    {
+     "metodo": "GET",
+     "url": "https://atendimento.inss.gov.br/apis/requerimentosPortalApi/uf/municipio/MG/sigla",
+     "headers": {
+      "Authorization": "Bearer eyJhbGciOiAibm9uZSJ9.eyJjcGYiOiAiMSIsICJhdXRoLXVzZXItYWdlbnQiOiAidGVzdGUifQ.",
+      "Referer": "https://atendimento.inss.gov.br/",
+      "tokenServidor": "servidor-ficticio"
+     },
+     "corpo": null
+    },
+    {
+     "metodo": "POST",
+     "url": "https://atendimento.inss.gov.br/apis/requerimentosPortalApi/requerimento/cadastro/servico/sigla/TBAI/cidadao/1234567890/local/municipio/11480?void=&acaoINSS=false&encaminharParaPresencial=false",
+     "headers": {
+      "Authorization": "Bearer eyJhbGciOiAibm9uZSJ9.eyJjcGYiOiAiMSIsICJhdXRoLXVzZXItYWdlbnQiOiAidGVzdGUifQ.",
+      "Referer": "https://atendimento.inss.gov.br/tarefas",
+      "tokenServidor": "servidor-ficticio",
+      "Origin": "https://atendimento.inss.gov.br",
+      "Sec-Fetch-Site": "same-origin",
+      "Sec-Fetch-Mode": "cors",
+      "Sec-Fetch-Dest": "empty"
+     },
+     "corpo": null
+    },
+    {
+     "metodo": "POST",
+     "url": "https://atendimento.inss.gov.br/apis/requerimentosPortalApi/requerimento/cadastro/servico/sigla/TBAI/cidadao/1234567890/local/42/validacao",
+     "headers": {
+      "Authorization": "Bearer eyJhbGciOiAibm9uZSJ9.eyJjcGYiOiAiMSIsICJhdXRoLXVzZXItYWdlbnQiOiAidGVzdGUifQ.",
+      "Referer": "https://atendimento.inss.gov.br/tarefas",
+      "tokenServidor": "servidor-ficticio",
+      "Origin": "https://atendimento.inss.gov.br",
+      "Sec-Fetch-Site": "same-origin",
+      "Sec-Fetch-Mode": "cors",
+      "Sec-Fetch-Dest": "empty"
+     },
+     "corpo": {
+      "camposAdicionaisInformados": [
+       {
+        "id": 1,
+        "valor": "B) Não",
+        "visivelUsuario": true
+       },
+       {
+        "id": 2,
+        "valor": "",
+        "visivelUsuario": false
+       },
+       {
+        "id": 3,
+        "valor": "98765432100",
+        "visivelUsuario": false
+       },
+       {
+        "id": 4,
+        "valor": "01/06/2025",
+        "visivelUsuario": true
+       },
+       {
+        "id": 5,
+        "valor": "",
+        "visivelUsuario": false
+       },
+       {
+        "id": 6,
+        "valor": "11111111111",
+        "visivelUsuario": false
+       },
+       {
+        "id": 7,
+        "valor": "C) Não ",
+        "visivelUsuario": true
+       }
+      ]
+     }
+    },
+    {
+     "metodo": "GET",
+     "url": "https://atendimento.inss.gov.br/apis/requerimentosPortalApi/orgaospagadores/00770",
+     "headers": {
+      "Authorization": "Bearer eyJhbGciOiAibm9uZSJ9.eyJjcGYiOiAiMSIsICJhdXRoLXVzZXItYWdlbnQiOiAidGVzdGUifQ.",
+      "Referer": "https://atendimento.inss.gov.br/",
+      "tokenServidor": "servidor-ficticio"
+     },
+     "corpo": null
+    }
+   ]
+  },
+  {
+   "passo": "protocolar",
+   "argv": [
+    "protocolar",
+    "--confirmar",
+    "a6358c579eb0b91690c33a3e7af8708b7eac95296ca401e3a3213bb886c69bb4"
+   ],
+   "codigo_saida": 1,
+   "saida": {
+    "estado": "protocolado",
+    "protocolo": "123456789",
+    "advogado_incluido": null,
+    "comprovante": "<tmp>/sessao/requerimentos/comprovante-123456789.pdf",
+    "pendencia_advogado": "Sem advogado no caso: confira o procurador no GERID."
+   },
+   "chamadas": [
+    {
+     "metodo": "GET",
+     "url": "https://atendimento.inss.gov.br/apis/requerimentosPortalApi/requerimento/cadastro/servico/1657/controle",
+     "headers": {
+      "Authorization": "Bearer eyJhbGciOiAibm9uZSJ9.eyJjcGYiOiAiMSIsICJhdXRoLXVzZXItYWdlbnQiOiAidGVzdGUifQ.",
+      "Referer": "https://atendimento.inss.gov.br/",
+      "tokenServidor": "servidor-ficticio"
+     },
+     "corpo": null
+    },
+    {
+     "metodo": "GET",
+     "url": "https://atendimento.inss.gov.br/apis/requerimentosPortalApi/requerimento/cadastro/servico/1657/anexos",
+     "headers": {
+      "Authorization": "Bearer eyJhbGciOiAibm9uZSJ9.eyJjcGYiOiAiMSIsICJhdXRoLXVzZXItYWdlbnQiOiAidGVzdGUifQ.",
+      "Referer": "https://atendimento.inss.gov.br/",
+      "tokenServidor": "servidor-ficticio"
+     },
+     "corpo": null
+    },
+    {
+     "metodo": "POST",
+     "url": "https://atendimento.inss.gov.br/apis/requerimentosPortalApi/requerimento/cadastro/servico/camposadicionais",
+     "headers": {
+      "Authorization": "Bearer eyJhbGciOiAibm9uZSJ9.eyJjcGYiOiAiMSIsICJhdXRoLXVzZXItYWdlbnQiOiAidGVzdGUifQ.",
+      "Referer": "https://atendimento.inss.gov.br/tarefas",
+      "tokenServidor": "servidor-ficticio",
+      "Origin": "https://atendimento.inss.gov.br",
+      "Sec-Fetch-Site": "same-origin",
+      "Sec-Fetch-Mode": "cors",
+      "Sec-Fetch-Dest": "empty"
+     },
+     "corpo": {
+      "idServico": 1657,
+      "cpf": 1234567890
+     }
+    },
+    {
+     "metodo": "GET",
+     "url": "https://atendimento.inss.gov.br/apis/requerimentosPortalApi/requerimento/cadastro/requerente/01234567890/informacoes",
+     "headers": {
+      "Authorization": "Bearer eyJhbGciOiAibm9uZSJ9.eyJjcGYiOiAiMSIsICJhdXRoLXVzZXItYWdlbnQiOiAidGVzdGUifQ.",
+      "Referer": "https://atendimento.inss.gov.br/",
+      "tokenServidor": "servidor-ficticio"
+     },
+     "corpo": null
+    },
+    {
+     "metodo": "POST",
+     "url": "https://atendimento.inss.gov.br/apis/requerimentosPortalApi/requerimento/cadastro/requerimento/recuperar?simples=false",
+     "headers": {
+      "Authorization": "Bearer eyJhbGciOiAibm9uZSJ9.eyJjcGYiOiAiMSIsICJhdXRoLXVzZXItYWdlbnQiOiAidGVzdGUifQ.",
+      "Referer": "https://atendimento.inss.gov.br/tarefas",
+      "tokenServidor": "servidor-ficticio",
+      "Origin": "https://atendimento.inss.gov.br",
+      "Sec-Fetch-Site": "same-origin",
+      "Sec-Fetch-Mode": "cors",
+      "Sec-Fetch-Dest": "empty"
+     },
+     "corpo": {
+      "idServico": 1657,
+      "origemSolicitacao": "INTRANET",
+      "requerente": {
+       "cpf": 1234567890
+      },
+      "interessados": [
+       {
+        "cpf": 1234567890,
+        "nome": "RE***** DE TESTE"
+       }
+      ]
+     }
+    },
+    {
+     "metodo": "POST",
+     "url": "https://atendimento.inss.gov.br/apis/requerimentosPortalApi/requerimento/cadastro/requerente/validacao",
+     "headers": {
+      "Authorization": "Bearer eyJhbGciOiAibm9uZSJ9.eyJjcGYiOiAiMSIsICJhdXRoLXVzZXItYWdlbnQiOiAidGVzdGUifQ.",
+      "Referer": "https://atendimento.inss.gov.br/tarefas",
+      "tokenServidor": "servidor-ficticio",
+      "Origin": "https://atendimento.inss.gov.br",
+      "Sec-Fetch-Site": "same-origin",
+      "Sec-Fetch-Mode": "cors",
+      "Sec-Fetch-Dest": "empty"
+     },
+     "corpo": {
+      "idServico": 1657,
+      "cpf": 1234567890
+     }
+    },
+    {
+     "metodo": "POST",
+     "url": "https://atendimento.inss.gov.br/apis/requerimentosPortalApi/requerimento/cadastro/informacoesadicionais/validacao",
+     "headers": {
+      "Authorization": "Bearer eyJhbGciOiAibm9uZSJ9.eyJjcGYiOiAiMSIsICJhdXRoLXVzZXItYWdlbnQiOiAidGVzdGUifQ.",
+      "Referer": "https://atendimento.inss.gov.br/tarefas",
+      "tokenServidor": "servidor-ficticio",
+      "Origin": "https://atendimento.inss.gov.br",
+      "Sec-Fetch-Site": "same-origin",
+      "Sec-Fetch-Mode": "cors",
+      "Sec-Fetch-Dest": "empty"
+     },
+     "corpo": {
+      "informacoesRequerimento": {
+       "anexos": [
+        {
+         "nomeArquivo": "representacao.pdf",
+         "conteudoAnexo": "JVBERi0xLjQKRmljdGljaW8=",
+         "cpfCriador": 0,
+         "tamanhoAnexo": 17,
+         "idDefinicaoAnexo": 1477,
+         "descricao": "Documento"
+        }
+       ],
+       "camposAdicionaisInformados": [
+        {
+         "id": 1,
+         "valor": "B) Não",
+         "visivelUsuario": true
+        },
+        {
+         "id": 2,
+         "valor": "",
+         "visivelUsuario": false
+        },
+        {
+         "id": 3,
+         "valor": "98765432100",
+         "visivelUsuario": false
+        },
+        {
+         "id": 4,
+         "valor": "01/06/2025",
+         "visivelUsuario": true
+        },
+        {
+         "id": 5,
+         "valor": "",
+         "visivelUsuario": false
+        },
+        {
+         "id": 6,
+         "valor": "11111111111",
+         "visivelUsuario": false
+        },
+        {
+         "id": 7,
+         "valor": "C) Não ",
+         "visivelUsuario": true
+        }
+       ],
+       "interessados": [
+        {
+         "cpf": 1234567890,
+         "nome": "RE***** DE TESTE",
+         "dataNascimento": "1980-01-01",
+         "contatos": [
+          {
+           "tipo": "EMAIL",
+           "valor": "pessoa@exemplo.com"
+          },
+          {
+           "tipo": "CELULAR",
+           "valor": "34991234567"
+          }
+         ]
+        }
+       ],
+       "acompanharAndamentoProcesso": true,
+       "requerentePossuiTempoExterior": false,
+       "houveAtualizacaoDadosCadastrais": false,
+       "numeroProcessoJudicial": null,
+       "protocoloCumprimentoExigencia": null,
+       "paisAcordoInternacional": null,
+       "servidoresResponsaveis": []
+      },
+      "cpf": 1234567890,
+      "idServico": 1657,
+      "informacoesRequerente": {
+       "email": "pessoa@exemplo.com",
+       "telefoneCelular": "34991234567"
+      }
+     }
+    },
+    {
+     "metodo": "GET",
+     "url": "https://atendimento.inss.gov.br/apis/requerimentosPortalApi/uf/municipio/MG/sigla",
+     "headers": {
+      "Authorization": "Bearer eyJhbGciOiAibm9uZSJ9.eyJjcGYiOiAiMSIsICJhdXRoLXVzZXItYWdlbnQiOiAidGVzdGUifQ.",
+      "Referer": "https://atendimento.inss.gov.br/",
+      "tokenServidor": "servidor-ficticio"
+     },
+     "corpo": null
+    },
+    {
+     "metodo": "POST",
+     "url": "https://atendimento.inss.gov.br/apis/requerimentosPortalApi/requerimento/cadastro/servico/sigla/TBAI/cidadao/1234567890/local/municipio/11480?void=&acaoINSS=false&encaminharParaPresencial=false",
+     "headers": {
+      "Authorization": "Bearer eyJhbGciOiAibm9uZSJ9.eyJjcGYiOiAiMSIsICJhdXRoLXVzZXItYWdlbnQiOiAidGVzdGUifQ.",
+      "Referer": "https://atendimento.inss.gov.br/tarefas",
+      "tokenServidor": "servidor-ficticio",
+      "Origin": "https://atendimento.inss.gov.br",
+      "Sec-Fetch-Site": "same-origin",
+      "Sec-Fetch-Mode": "cors",
+      "Sec-Fetch-Dest": "empty"
+     },
+     "corpo": null
+    },
+    {
+     "metodo": "POST",
+     "url": "https://atendimento.inss.gov.br/apis/requerimentosPortalApi/requerimento/cadastro/servico/sigla/TBAI/cidadao/1234567890/local/42/validacao",
+     "headers": {
+      "Authorization": "Bearer eyJhbGciOiAibm9uZSJ9.eyJjcGYiOiAiMSIsICJhdXRoLXVzZXItYWdlbnQiOiAidGVzdGUifQ.",
+      "Referer": "https://atendimento.inss.gov.br/tarefas",
+      "tokenServidor": "servidor-ficticio",
+      "Origin": "https://atendimento.inss.gov.br",
+      "Sec-Fetch-Site": "same-origin",
+      "Sec-Fetch-Mode": "cors",
+      "Sec-Fetch-Dest": "empty"
+     },
+     "corpo": {
+      "camposAdicionaisInformados": [
+       {
+        "id": 1,
+        "valor": "B) Não",
+        "visivelUsuario": true
+       },
+       {
+        "id": 2,
+        "valor": "",
+        "visivelUsuario": false
+       },
+       {
+        "id": 3,
+        "valor": "98765432100",
+        "visivelUsuario": false
+       },
+       {
+        "id": 4,
+        "valor": "01/06/2025",
+        "visivelUsuario": true
+       },
+       {
+        "id": 5,
+        "valor": "",
+        "visivelUsuario": false
+       },
+       {
+        "id": 6,
+        "valor": "11111111111",
+        "visivelUsuario": false
+       },
+       {
+        "id": 7,
+        "valor": "C) Não ",
+        "visivelUsuario": true
+       }
+      ]
+     }
+    },
+    {
+     "metodo": "GET",
+     "url": "https://atendimento.inss.gov.br/apis/requerimentosPortalApi/orgaospagadores/00770",
+     "headers": {
+      "Authorization": "Bearer eyJhbGciOiAibm9uZSJ9.eyJjcGYiOiAiMSIsICJhdXRoLXVzZXItYWdlbnQiOiAidGVzdGUifQ.",
+      "Referer": "https://atendimento.inss.gov.br/",
+      "tokenServidor": "servidor-ficticio"
+     },
+     "corpo": null
+    },
+    {
+     "metodo": "POST",
+     "url": "https://atendimento.inss.gov.br/apis/requerimentosPortalApi/requerimento/cadastro/requerimento",
+     "headers": {
+      "Authorization": "Bearer eyJhbGciOiAibm9uZSJ9.eyJjcGYiOiAiMSIsICJhdXRoLXVzZXItYWdlbnQiOiAidGVzdGUifQ.",
+      "Referer": "https://atendimento.inss.gov.br/tarefas",
+      "tokenServidor": "servidor-ficticio",
+      "Origin": "https://atendimento.inss.gov.br",
+      "Sec-Fetch-Site": "same-origin",
+      "Sec-Fetch-Mode": "cors",
+      "Sec-Fetch-Dest": "empty"
+     },
+     "corpo": {
+      "idServico": 1657,
+      "origemSolicitacao": "INTRANET",
+      "requerente": {
+       "cpf": 1234567890,
+       "nome": "RE***** DE TESTE",
+       "email": "pessoa@exemplo.com",
+       "telefoneCelular": "34991234567",
+       "dataNascimento": "1980-01-01"
+      },
+      "interessados": [
+       {
+        "cpf": 1234567890,
+        "nome": "RE***** DE TESTE",
+        "dataNascimento": "1980-01-01",
+        "contatos": [
+         {
+          "tipo": "EMAIL",
+          "valor": "pessoa@exemplo.com"
+         },
+         {
+          "tipo": "CELULAR",
+          "valor": "34991234567"
+         }
+        ]
+       }
+      ],
+      "camposAdicionais": [
+       {
+        "id": 1,
+        "valor": "B) Não",
+        "visivelUsuario": true
+       },
+       {
+        "id": 2,
+        "valor": "",
+        "visivelUsuario": false
+       },
+       {
+        "id": 3,
+        "valor": "98765432100",
+        "visivelUsuario": false
+       },
+       {
+        "id": 4,
+        "valor": "01/06/2025",
+        "visivelUsuario": true
+       },
+       {
+        "id": 5,
+        "valor": "",
+        "visivelUsuario": false
+       },
+       {
+        "id": 6,
+        "valor": "11111111111",
+        "visivelUsuario": false
+       },
+       {
+        "id": 7,
+        "valor": "C) Não ",
+        "visivelUsuario": true
+       }
+      ],
+      "vaga": {
+       "idLocal": 42,
+       "idServico": 1657,
+       "idUO": "00770",
+       "dataDisponivel": "",
+       "rastreio": "r-1"
+      },
+      "servidoresResponsaveis": [],
+      "houveAtualizacaoDadosCadastrais": false,
+      "acompanharAndamentoProcesso": true,
+      "anexos": [
+       {
+        "nomeArquivo": "representacao.pdf",
+        "conteudoAnexo": "JVBERi0xLjQKRmljdGljaW8=",
+        "cpfCriador": 0,
+        "tamanhoAnexo": 17,
+        "idDefinicaoAnexo": 1477,
+        "descricao": "Documento",
+        "descricaoArquivo": "Documento",
+        "tamanho": 17,
+        "dataCriacao": "<agora>"
+       }
+      ],
+      "idOrgaoPagador": 801,
+      "dataDisponibilidade": "<agora>"
+     }
+    },
+    {
+     "metodo": "GET",
+     "url": "https://atendimento.inss.gov.br/apis/consolidadorECApi/comprovante-interessado?protocolo=123456789&cpf=1234567890&sistema=PAT",
+     "headers": {
+      "Authorization": "Bearer eyJhbGciOiAibm9uZSJ9.eyJjcGYiOiAiMSIsICJhdXRoLXVzZXItYWdlbnQiOiAidGVzdGUifQ.",
+      "Referer": "https://atendimento.inss.gov.br/",
+      "tokenServidor": "servidor-ficticio"
+     },
+     "corpo": null
+    }
+   ]
+  }
+ ]
+}

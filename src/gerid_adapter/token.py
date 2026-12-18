@@ -10,6 +10,8 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import rsa
 
+from gerid_adapter.signers.base import PinError, Signer, digest_info
+
 DEFAULT_MODULES = {
     "darwin": "/Applications/tokenadmin.app/Contents/Frameworks/libaetpkss.dylib",
     "win32": "aetpkss1.dll",
@@ -411,11 +413,15 @@ UNSAFE_PIN_FLAGS = {
 }
 
 
-class PinError(RuntimeError):
-    """Erro de PIN: nunca deve ser repetido automaticamente."""
+__all__ = ["PinError", "Token", "build_chain", "detect", "select_certificate"]  # PinError vive em signers.base
 
 
-class Token:
+class Token(Signer):
+    """Assinador PKCS#11 (token A3). Mesma interface de signers.base.Signer; unlock(pin) == login(pin)."""
+
+    kind = "pkcs11"
+    pin_required = True
+
     def __init__(self, module=None):
         self.module, self.lib, self.slot = detect(module)
         info = self.lib.getTokenInfo(self.slot)
@@ -423,6 +429,7 @@ class Token:
         self.serial = info.serialNumber.strip()
         self.session = self.lib.openSession(self.slot, PyKCS11.CKF_SERIAL_SESSION)
         self.logged_in = False
+        self._pin_refused = None
 
     def unsafe_pin_state(self):
         flags = self.lib.getTokenInfo(self.slot).flags2text()
@@ -469,6 +476,8 @@ class Token:
 
     def login(self, pin):
         """Um único C_Login. PIN errado vira PinError e não é repetido."""
+        if getattr(self, "_pin_refused", None):
+            raise PinError(self._pin_refused)
         problems = self.unsafe_pin_state()
         if problems:
             raise PinError("Login automático cancelado: " + "; ".join(problems) + ".")
@@ -479,15 +488,20 @@ class Token:
                 self.logged_in = True
                 return
             if error.value in (PyKCS11.CKR_PIN_INCORRECT, PyKCS11.CKR_PIN_LOCKED, PyKCS11.CKR_PIN_LEN_RANGE):
-                raise PinError(
+                self._pin_refused = (
                     f"O token recusou o PIN ({PyKCS11.CKR[error.value]}). Não vou tentar de novo: "
                     "confira o PIN gravado no cofre antes da próxima execução."
-                ) from None
+                )
+                raise PinError(self._pin_refused) from None
             raise RuntimeError(
                 f"O token A3 recusou a operação ({PyKCS11.CKR.get(error.value, error.value)}). "
                 "Confira o token plugado e tente de novo; se persistir, desplugue e replugue."
             ) from None
         self.logged_in = True
+
+    def unlock(self, pin):
+        """Interface de signers.base.Signer: o mesmo que login(pin)."""
+        self.login(pin)
 
     def private_key(self, ident):
         if not self.logged_in:
@@ -499,8 +513,10 @@ class Token:
             raise RuntimeError(f"Esperava uma chave privada com o CKA_ID do certificado, achei {len(keys)}.")
         return keys[0]
 
-    def sign_pkcs1(self, key, data):
-        """RSA PKCS#1 v1.5 sobre dados já no formato DigestInfo (CKM_RSA_PKCS)."""
+    def sign_pkcs1(self, key, data, hash_alg=None):
+        """RSA PKCS#1 v1.5 sobre dados já no formato DigestInfo (CKM_RSA_PKCS); com hash_alg, monta o DigestInfo."""
+        if hash_alg is not None:
+            data = digest_info(hash_alg, data)
         return bytes(self.session.sign(key, bytes(data), PyKCS11.Mechanism(PyKCS11.CKM_RSA_PKCS, None)))
 
     def close(self):
