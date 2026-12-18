@@ -13,7 +13,7 @@ def _engine():
     global _ENGINE
     if _ENGINE is None:
         try:
-            import ddddocr
+            import ddddocr  # pyright: ignore[reportMissingImports] (extra opcional captcha-ocr)
         except ImportError:
             raise RuntimeError(
                 "Resolução do captcha de imagem indisponível: instale o OCR "

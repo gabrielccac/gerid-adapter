@@ -36,6 +36,7 @@ captcha-ocr = ["ddddocr>=1.6,<2"]
 [dependency-groups]
 dev = [
     "pytest>=9.1.1",
+    "pyright>=1.1.414",
     "ruff>=0.17",
 ]
 
@@ -59,3 +60,25 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 # Testes: lambdas de ajuda (jwt falso) e pytest.raises(Exception) onde o tipo vem da biblioteca.
 "tests/**" = ["E731", "B017"]
+
+[tool.pyright]
+include = ["src"]
+pythonVersion = "3.12"
+# "All": o mesmo resultado no Windows de desenvolvimento e no ubuntu do CI, e os dois ramos de
+# plataforma (fcntl × msvcrt, ctypes do Windows) checados sem falso "atributo inexistente".
+pythonPlatform = "All"
+typeCheckingMode = "basic"
+# Mantidos (erros reais): nomes indefinidos, imports, atributos inexistentes e chamadas com
+# argumentos faltando ou sobrando (reportCallIssue). Desligados: o código é quase todo sem anotação
+# e estas regras só repetem a inferência de dicts/Optional e os stubs incompletos de terceiros
+# (tlslite, PyKCS11, curl_cffi, mcp), sem achar erro de verdade.
+reportArgumentType = false
+reportOptionalMemberAccess = false
+reportOptionalOperand = false
+reportOptionalSubscript = false
+reportOptionalIterable = false
+reportReturnType = false
+reportIndexIssue = false
+reportOperatorIssue = false
+# signers/__init__.py exporta por __getattr__ preguiçoso: os nomes de __all__ existem em tempo de execução.
+reportUnsupportedDunderAll = false

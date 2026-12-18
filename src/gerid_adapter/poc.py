@@ -190,7 +190,7 @@ def cmd_check(args):
             print(f"  cadeia enviada: {' <- '.join(c.subject.get_attributes_for_oid(x509.NameOID.COMMON_NAME)[0].value for c in chain)}")
             print(f"  validade: até {chain[0].not_valid_after_utc:%d/%m/%Y}")
         if kind == "windows":
-            provider = token.provider(ident)
+            provider = token.provider(ident)  # pyright: ignore[reportAttributeAccessIssue] (só o assinador windows chega aqui)
             if provider:
                 print(f"  provedor da chave: {provider}")
             print(f"  PIN no cofre: {WINDOWS_PIN}")

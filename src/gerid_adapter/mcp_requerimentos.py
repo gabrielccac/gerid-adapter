@@ -36,14 +36,14 @@ from gerid_adapter.requerimentos.anexos import MARCAS, MAX_TOTAL, MIB
 from gerid_adapter.requerimentos.portal import Pendencias, PortalCadastro
 from gerid_adapter.requerimentos.servicos import SERVICOS
 
-LEITURA_LOCAL = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
-LEITURA_PORTAL = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True)
+LEITURA_LOCAL = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)  # pyright: ignore[reportCallIssue] (alias camelCase do pydantic)
+LEITURA_PORTAL = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True)  # pyright: ignore[reportCallIssue] (alias camelCase do pydantic)
 # Só consulta e valida no GERID; grava o preparo no registro local.
-PREPARO = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True)
+PREPARO = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True)  # pyright: ignore[reportCallIssue] (alias camelCase do pydantic)
 # Cria o requerimento no INSS: irreversível e não idempotente.
-PROTOCOLO = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=True)
+PROTOCOLO = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=True)  # pyright: ignore[reportCallIssue] (alias camelCase do pydantic)
 # Nunca recria o requerimento, mas pode incluir o procurador que faltar na tarefa já criada.
-RECONCILIACAO = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=True)
+RECONCILIACAO = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=True)  # pyright: ignore[reportCallIssue] (alias camelCase do pydantic)
 
 Sigla = Literal["TSMU", "TBSBAPD", "TBAI", "TAA"]
 CasoId = Annotated[str, Field(pattern=r"^[0-9a-fA-F-]{32,36}$", description="caso_id (UUID) do caso preparado")]
@@ -284,7 +284,7 @@ def do_preparar(servico, arquivo_caso=None, caso=None, pasta_anexos=None, *, amb
         if arquivo_caso is not None:
             fonte = {"servico": servico, "arquivo": str(_arquivo_caso(arquivo_caso))}
         else:
-            dados = dict(caso)
+            dados = dict(caso)  # pyright: ignore[reportCallIssue] (caso não é None aqui)
             if servico != "TSMU":
                 dados.setdefault("servico", servico)
             fonte = {"servico": servico, "caso": dados, "pasta": str(_pasta_anexos(pasta_anexos))}

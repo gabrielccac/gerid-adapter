@@ -79,7 +79,7 @@ class Response:
 
 def tls_settings():
     s = HandshakeSettings()
-    s.minVersion = s.maxVersion = (3, 3)
+    s.minVersion = s.maxVersion = (3, 3)  # pyright: ignore[reportAttributeAccessIssue] (stub do tlslite)
     s.rsaSchemes = ["pkcs1"]  # assinatura que o token faz com CKM_RSA_PKCS
     s.rsaSigHashes = ["sha256", "sha384", "sha512"]
     return s

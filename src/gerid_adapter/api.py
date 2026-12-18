@@ -162,7 +162,7 @@ class CaptchaChallenge(ApiError):
 
 def _error(message, status=None):
     error = ApiError(message)
-    error.status = status
+    error.status = status  # pyright: ignore[reportAttributeAccessIssue] (status dinâmico da exceção)
     return error
 
 
@@ -276,7 +276,7 @@ class PortalApi:
             images = data.get("imagemCaptcha") if isinstance(data, dict) else None
             if isinstance(images, dict) and images:
                 error = CaptchaChallenge(f"POST {path} pediu desafio de imagem (428)")
-                error.status = 428
+                error.status = 428  # pyright: ignore[reportAttributeAccessIssue] (status dinâmico da exceção)
                 error.images = dict(images)
                 raise error
         if not 200 <= response.status < 300:

@@ -39,10 +39,10 @@ from gerid_adapter.api import ApiError, CaptchaChallenge, PortalApi
 from gerid_adapter.paths import state_dir
 from gerid_adapter.session import js_now, read_state
 
-READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True)
+READ_ONLY = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True)  # pyright: ignore[reportCallIssue] (alias camelCase do pydantic)
 # Não muda nada no INSS, mas pode usar o token A3/PIN e gravar a sessão na pasta de estado.
-SESSION = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True)
-LOCAL_WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True)
+SESSION = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True)  # pyright: ignore[reportCallIssue] (alias camelCase do pydantic)
+LOCAL_WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True)  # pyright: ignore[reportCallIssue] (alias camelCase do pydantic)
 Digits = Annotated[str, Field(pattern=r"^\d+$")]
 MaxChars = Annotated[int, Field(ge=1000, le=200_000, description="Tamanho da janela do texto extraído")]
 # Pasta dos downloads. É um contrato só de arquivos: quem quiser usar um documento baixado (outro MCP,
@@ -220,7 +220,7 @@ def _captcha_failure(causes, last):
         return RuntimeError("nenhum navegador do captcha configurado")
     message = " | ".join(f"{backend}: {error}" for backend, error in causes.items())
     error = (ApiError if isinstance(last, ApiError) else RuntimeError)(message)
-    error.status = getattr(last, "status", None)
+    error.status = getattr(last, "status", None)  # pyright: ignore[reportAttributeAccessIssue] (status dinâmico da exceção)
     error.__cause__ = last
     return error
 
@@ -564,7 +564,7 @@ async def _call(operation, label, budget=None):
         "Use só quando o usuário pedir para sair/encerrar. A próxima consulta refaz o login com o token A3 "
         "(precisa estar plugado). Não altera nada no INSS além da sessão."
     ),
-    annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=True),
+    annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=True),  # pyright: ignore[reportCallIssue] (alias camelCase do pydantic)
 )
 async def end_session_tool() -> dict[str, Any]:
     return await _call(lambda: do_end_session(), "gerid_end_session")
@@ -736,7 +736,7 @@ def main(argv=None):
         # para o stderr enquanto serve. Sem buffer, cada print sai na hora; com
         # buffer, o texto retido era despejado no pipe JSON-RPC quando o fd 1
         # volta ao protocolo no encerramento (o cliente recebia JSON inválido).
-        sys.stdout.reconfigure(line_buffering=True, write_through=True)
+        sys.stdout.reconfigure(line_buffering=True, write_through=True)  # pyright: ignore[reportAttributeAccessIssue] (sys.stdout é TextIOWrapper)
         server.run("stdio")
         return
     server.run("streamable-http", host=args.host, port=args.port)

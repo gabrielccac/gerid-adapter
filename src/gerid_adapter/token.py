@@ -186,7 +186,7 @@ def _holder(cert):
 def _usage_problem(cert):
     try:
         eku = cert.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value
-        if x509.ExtendedKeyUsageOID.CLIENT_AUTH not in eku:
+        if x509.ExtendedKeyUsageOID.CLIENT_AUTH not in eku:  # pyright: ignore[reportPrivateImportUsage] (exportado em tempo de execução)
             return "não serve para autenticação de cliente (ExtendedKeyUsage sem clientAuth)"
     except x509.ExtensionNotFound:
         pass

@@ -133,15 +133,18 @@ preparados em clientes; `tests/test_caracterizacao_requerimentos.py` compara com
 ## Como trabalhar
 
 ```bash
-uv sync                 # inclui o grupo dev (pytest, ruff)
+uv sync                 # inclui o grupo dev (pytest, ruff, pyright)
 uv run pytest -q        # ~1 min; roda no CI em ubuntu, macOS e Windows
 uv run ruff check       # lint (sem verificação de formatação; não rode `ruff format`)
+uv run pyright          # tipos em src/, modo básico e permissivo (ver [tool.pyright])
 ```
 
 - Nada pode ser testado contra o GERID/INSS real a partir de uma máquina de desenvolvimento.
   Testes nunca fazem chamada de rede a eles: usam transportes falsos, servidores TLS locais e
   `monkeypatch`. O portal bloqueia com 406 por volta de 2 chamadas/s; o `conftest.py` zera
   `GERID_API_MIN_INTERVAL` só porque não há portal de verdade nos testes.
+- Pyright: silencie falso positivo na linha, com motivo (`# pyright: ignore[regra] (motivo)`);
+  erro real se corrige.
 - O CI só roda o que está em `.github/workflows/ci.yml`; `uv.lock` precisa estar em dia
   (`uv sync --locked`): depois de mexer em dependências, rode `uv lock`.
 - Novo serviço de requerimento: siga "Como adicionar um serviço" em `docs/requerimentos.md`.
