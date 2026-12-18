@@ -27,6 +27,7 @@ precisa saber antes de mexer.
 - `totp.py`: TOTP RFC 6238 (`fresh_code` espera a janela se faltar pouco).
 - `bundle.py`: pacote cifrado de credenciais de cliente (`gerid-poc export/import`, scrypt + AES-GCM).
 - `recaptcha.py`: minta o `tokenReCAPTCHA` na página autenticada (backends `cdp-headed`, `cdp`, `cloak`).
+- `recaptcha_http.py`: EXPERIMENTAL, backend `http` (sem navegador): anchor + reload do Enterprise no Google.
 - `captcha_image.py`: OCR opcional (ddddocr, extra `captcha-ocr`) do desafio 428 da busca.
 - `mcp_server.py`: ferramentas MCP de consulta, `do_*` testáveis sem o MCP, `_call` (nunca vaza
   traceback, `sanitize`), `_com_portal` (renovação no 401), fila de navegadores do captcha.
