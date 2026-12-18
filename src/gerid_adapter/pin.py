@@ -31,15 +31,26 @@ def get_pin(serial):
     return pin
 
 
-def set_pin_interactive(serial):
-    """Pede o PIN no terminal (sem eco) duas vezes e grava no cofre."""
-    first = getpass.getpass(f"PIN do token {serial}: ")
-    if first != getpass.getpass("Repita o PIN: "):
-        raise SystemExit("Os PINs não conferem; nada foi gravado.")
-    if not first.isdigit():
-        print("Aviso: o PIN tem caracteres não numéricos; confira se está certo.")
+def set_pin_interactive(serial, prompt=None, check=None):
+    """Pede o PIN no terminal (sem eco) duas vezes e grava no cofre.
+
+    `prompt` troca o texto do pedido (ex.: senha do arquivo A1); `check(segredo)` valida antes de
+    gravar e levanta para recusar (o segredo nunca entra na mensagem)."""
+    if prompt is None:
+        first = getpass.getpass(f"PIN do token {serial}: ")
+        if first != getpass.getpass("Repita o PIN: "):
+            raise SystemExit("Os PINs não conferem; nada foi gravado.")
+        if not first.isdigit():
+            print("Aviso: o PIN tem caracteres não numéricos; confira se está certo.")
+    else:
+        first = getpass.getpass(f"{prompt}: ")
+        if first != getpass.getpass("Repita: "):
+            raise SystemExit("Os valores não conferem; nada foi gravado.")
+    if check is not None:
+        check(first)
     keyring.set_password(SERVICE, account(serial), first)
-    print(f"PIN gravado no cofre do sistema ({SERVICE} / {account(serial)}).")
+    first = None
+    print(f"{'PIN' if prompt is None else 'Segredo'} gravado no cofre do sistema ({SERVICE} / {account(serial)}).")
 
 
 def set_pin(serial, pin):

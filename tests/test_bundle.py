@@ -47,6 +47,9 @@ class FakeToken:
     def __init__(self, module=None):
         pass
 
+    def pin_id(self, leaf=None):
+        return self.serial
+
     def unsafe_pin_state(self):
         return []
 

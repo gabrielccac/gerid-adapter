@@ -245,6 +245,9 @@ class FakeHardware:
     def unsafe_pin_state(self):
         return list(self._unsafe)
 
+    def pin_id(self, leaf=None):
+        return self.serial
+
     def close(self):
         pass
 
