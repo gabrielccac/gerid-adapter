@@ -160,10 +160,28 @@ class CaptchaChallenge(ApiError):
     images = {}
 
 
-def _error(message, status=None):
+def _error(message, status=None, corpo=None):
     error = ApiError(message)
     error.status = status  # pyright: ignore[reportAttributeAccessIssue] (status dinâmico da exceção)
+    if corpo is not None:
+        error.corpo = corpo  # pyright: ignore[reportAttributeAccessIssue] (corpo dinâmico da exceção)
     return error
+
+
+def recusa_de_captcha(error):
+    """O erro é o portal recusando o captcha (vale mintar outro token e tentar de novo)?
+
+    428 é o desafio de imagem. 400 só conta quando a resposta fala do captcha ("Erro de
+    validação do reCAPTCHA"): os outros 400 são validação do pedido (ex.: "O intervalo entre
+    as datas não pode ultrapassar 6 meses") e repetir com outro token não muda nada.
+    """
+    status = getattr(error, "status", None)
+    if status == 428:
+        return True
+    if status != 400:
+        return False
+    corpo = getattr(error, "corpo", None)
+    return "captcha" in (str(error) if corpo is None else corpo).lower()
 
 
 def jwt_claims(token):
@@ -281,7 +299,7 @@ class PortalApi:
                 raise error
         if not 200 <= response.status < 300:
             body = response.body[:200].decode("utf-8", "replace")
-            raise _error(f"POST {path} falhou ({response.status}): {body}", response.status)
+            raise _error(f"POST {path} falhou ({response.status}): {body}", response.status, corpo=body)
         return json.loads(response.body or b"null")
 
     def notifications(self, recaptcha_token, first=0):

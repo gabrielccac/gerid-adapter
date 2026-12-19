@@ -387,3 +387,50 @@ def test_cli_parser_offers_http(monkeypatch):
     with pytest.raises(SystemExit):
         poc.main(["api", "--notifications", "--browser", "http"])
     assert called["browser"] == "http"
+
+
+def test_400_de_validacao_do_pedido_nao_e_captcha_e_nao_se_repete(monkeypatch, tmp_path):
+    """O portal recusou o período (não o captcha): um token novo não muda nada, então sobe na hora."""
+    monkeypatch.delenv("INSS_BROWSER", raising=False)
+    monkeypatch.setattr(mcp, "CAPTCHA_STATS", {})
+    used = []
+    monkeypatch.setattr(mcp, "_mint", lambda state_dir, backend=None: used.append(backend) or "RC")
+
+    def call(token):
+        error = ApiError("POST /x/tarefa/consulta falhou (400): O intervalo entre as datas não pode ultrapassar 6 meses")
+        error.status = 400
+        error.corpo = "O intervalo entre as datas não pode ultrapassar 6 meses"
+        raise error
+
+    with pytest.raises(ApiError, match="6 meses"):
+        mcp._with_fresh_captcha(call, tmp_path)
+    assert used == ["cdp-headed"]
+    assert mcp.captcha_stats() == {}
+
+
+def test_recusa_de_captcha_distingue_o_400_do_captcha():
+    from gerid_adapter.api import _error, recusa_de_captcha
+
+    assert recusa_de_captcha(_error("POST x falhou (400): ...", 400, corpo='{"mensagem":"Erro de valida\\u00e7\\u00e3o do reCAPTCHA."}'))
+    assert recusa_de_captcha(_error("POST x falhou (400): Erro de validação do reCAPTCHA.", 400))
+    assert recusa_de_captcha(_error("desafio", 428))
+    assert not recusa_de_captcha(_error("POST x falhou (400): ...", 400, corpo="O intervalo entre as datas não pode ultrapassar 6 meses"))
+    assert not recusa_de_captcha(_error("POST x falhou (406)", 406))
+
+
+def test_list_downloads_so_do_gerid_com_filtro_e_limite(tmp_path):
+    import os
+
+    for index, name in enumerate(["111-processo.pdf", "111-9-Despacho.pdf", "222-processo.pdf", "peticao.pdf"]):
+        (tmp_path / name).write_bytes(b"x")
+        os.utime(tmp_path / name, (1000 + index, 1000 + index))
+    names = lambda result: [item["filename"] for item in result["files"]]  # noqa: E731
+    padrao = mcp.do_list_downloads(tmp_path)
+    assert names(padrao) == ["111-9-Despacho.pdf", "111-processo.pdf", "222-processo.pdf"]
+    assert padrao["total"] == 3 and padrao["omitidos"] == 0
+    assert names(mcp.do_list_downloads(tmp_path, todos=True))[-1] == "peticao.pdf"
+    assert names(mcp.do_list_downloads(tmp_path, protocolo="111")) == ["111-9-Despacho.pdf", "111-processo.pdf"]
+    recente = mcp.do_list_downloads(tmp_path, limite=1)
+    assert names(recente) == ["222-processo.pdf"] and recente["omitidos"] == 2
+    with pytest.raises(ValueError):
+        mcp.do_list_downloads(tmp_path, protocolo="../x")
