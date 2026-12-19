@@ -302,7 +302,7 @@ class FakeClient:
 def _api_error(status):
     from gerid_adapter.api import ApiError
 
-    error = ApiError(f"POST x falhou ({status})")
+    error = ApiError(f"POST x falhou ({status}): Erro de validação do reCAPTCHA.")
     error.status = status
     return error
 

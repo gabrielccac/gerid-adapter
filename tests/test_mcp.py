@@ -86,7 +86,7 @@ def test_fresh_captcha_retries_once_on_400(monkeypatch, tmp_path):
     from gerid_adapter.api import ApiError
 
     def boom(payload):
-        error = ApiError("POST x falhou (400)")
+        error = ApiError("POST x falhou (400): Erro de validação do reCAPTCHA.")
         error.status = 400
         raise error
 
@@ -193,10 +193,10 @@ def test_get_task_full_returns_raw(monkeypatch):
 
 
 def test_do_list_downloads(tmp_path):
-    assert mcp.do_list_downloads(tmp_path) == {"files": []}
+    assert mcp.do_list_downloads(tmp_path) == {"files": [], "total": 0, "omitidos": 0}
     (tmp_path / "b.pdf").write_bytes(b"22")
     (tmp_path / "a.pdf").write_bytes(b"1")
-    files = mcp.do_list_downloads(tmp_path)["files"]
+    files = mcp.do_list_downloads(tmp_path, todos=True)["files"]
     assert [f["filename"] for f in files] == ["a.pdf", "b.pdf"]
     assert files[0]["bytes"] == 1 and files[0]["path"].endswith("a.pdf")
 
@@ -381,7 +381,7 @@ def test_get_process_refresh_overwrites_canonical(monkeypatch, tmp_path):
 def test_list_downloads_hides_text_cache(tmp_path):
     (tmp_path / "a.pdf").write_bytes(b"x")
     (tmp_path / "a.pdf.text.json").write_text("{}")
-    assert [f["filename"] for f in mcp.do_list_downloads(tmp_path)["files"]] == ["a.pdf"]
+    assert [f["filename"] for f in mcp.do_list_downloads(tmp_path, todos=True)["files"]] == ["a.pdf"]
 
 
 def test_stdio_prints_never_reach_the_protocol_pipe(tmp_path):

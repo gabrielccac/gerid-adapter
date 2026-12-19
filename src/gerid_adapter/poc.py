@@ -428,8 +428,8 @@ def _captcha_call(args, client, operation):
             if status == 401:
                 raise  # token recusado: quem chama renova e repete (ver `auth.repetir_apos_401`)
             last = error
-            if status != 400:
-                break
+            if status != 400 or not api_mod.recusa_de_captcha(error):
+                break  # 400 de validação do pedido (ex.: período maior que 6 meses) não se repete
     return None, f"Falhou: {last}"
 
 

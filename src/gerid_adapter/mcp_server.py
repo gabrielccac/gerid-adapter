@@ -35,7 +35,7 @@ from pydantic import Field
 
 from gerid_adapter import auth, docs, mcp_requerimentos
 from gerid_adapter import recaptcha as recaptcha_mod
-from gerid_adapter.api import ApiError, CaptchaChallenge, PortalApi
+from gerid_adapter.api import ApiError, CaptchaChallenge, PortalApi, recusa_de_captcha
 from gerid_adapter.paths import state_dir
 from gerid_adapter.session import js_now, read_state
 
@@ -250,8 +250,8 @@ def _with_fresh_captcha(factory, state_dir):
         try:
             result = factory(token)
         except ApiError as error:
-            if getattr(error, "status", None) not in (400, 428):
-                raise
+            if not recusa_de_captcha(error):
+                raise  # 400 de validação do pedido (ex.: período maior que 6 meses): outro token não resolve
             causes[backend] = last = error
             _count(backend, "recusados")
             refusals.append(f"{backend}: {getattr(error, 'status', None)}")
@@ -557,17 +557,45 @@ def document_result(file):
     return CallToolResult(content=content, structured_content=structured)
 
 
-def do_list_downloads(directory=None):
-    """Arquivos já baixados pelo `gerid_get_attachment`/`gerid_get_process`."""
+DOWNLOADS_LIMIT = 100
+_GERID_NAME = re.compile(r"^\d+-")  # `<protocolo>-processo.pdf`, `<protocolo>-<anexoId>-<nome>`
+
+
+def do_list_downloads(directory=None, protocolo=None, todos=False, limite=DOWNLOADS_LIMIT):
+    """Arquivos já baixados pelo `gerid_get_attachment`/`gerid_get_process`.
+
+    A pasta pode ser compartilhada com outros conectores. No padrão só entram os arquivos com
+    o nome que estas ferramentas dão (`<protocolo>-...`); `todos=True` lista a pasta inteira
+    (inclui os salvos com `filename` próprio). `protocolo` restringe a um protocolo e `limite`
+    corta a lista (mais recentes primeiro), com `total` e `omitidos` dizendo o que ficou de fora.
+    """
     folder = Path(directory or _download_dir())
     if not folder.is_dir():
-        return {"files": []}
-    files = [
-        {"filename": path.name, "bytes": path.stat().st_size, "path": str(path)}
-        for path in folder.iterdir()
-        if path.is_file() and not path.name.endswith(docs.SIDECAR_SUFFIX) and not path.name.startswith(".")
-    ]
-    return {"files": sorted(files, key=lambda item: item["filename"])}
+        return {"files": [], "total": 0, "omitidos": 0}
+    prefix = f"{_digits_only(protocolo)}-" if protocolo not in (None, "") else None
+    found = []
+    for path in folder.iterdir():
+        name = path.name
+        if not path.is_file() or name.endswith(docs.SIDECAR_SUFFIX) or name.startswith("."):
+            continue
+        if prefix is not None:
+            if not name.startswith(prefix):
+                continue
+        elif not todos and not _GERID_NAME.match(name):
+            continue
+        stat = path.stat()
+        found.append((stat.st_mtime, {"filename": name, "bytes": stat.st_size, "path": str(path)}))
+    found.sort(key=lambda item: (-item[0], item[1]["filename"]))
+    limite = max(1, int(limite or DOWNLOADS_LIMIT))
+    files = sorted((item for _, item in found[:limite]), key=lambda item: item["filename"])
+    return {"files": files, "total": len(found), "omitidos": max(0, len(found) - limite)}
+
+
+def _digits_only(value):
+    text = str(value).strip()
+    if not text.isdigit():
+        raise ValueError("protocolo deve ter só dígitos")
+    return text
 
 
 # Abaixo dos 60 s em que o cliente MCP desiste, para a ferramenta explicar o atraso.
@@ -766,11 +794,16 @@ async def read_document_tool(
 @server.tool(
     name="gerid_list_downloads",
     title="List downloaded GERID documents",
-    description="Arquivos já baixados por gerid_get_process/gerid_get_attachment. Read-only.",
+    description=(
+        "Arquivos já baixados por gerid_get_process/gerid_get_attachment. No padrão lista só os do GERID "
+        "(nome `<protocolo>-...`), os 100 mais recentes; `protocolo` filtra um protocolo, `todos=true` "
+        "mostra a pasta inteira (pode ser compartilhada com outros conectores). Read-only."
+    ),
     annotations=READ_ONLY,
 )
-async def list_downloads_tool() -> dict[str, Any]:
-    return await _call(lambda: do_list_downloads(), "gerid_list_downloads")
+async def list_downloads_tool(protocolo: str | None = None, todos: bool = False,
+                              limite: int = DOWNLOADS_LIMIT) -> dict[str, Any]:
+    return await _call(lambda: do_list_downloads(None, protocolo, todos, limite), "gerid_list_downloads")
 
 
 # Requerimentos (preparar → revisão humana → protocolar): ferramentas em `mcp_requerimentos`.
